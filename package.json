@@ -1,9 +1,8 @@
 {
-  "name": "jappale-backend",
+  "name": "backend-jappale",
   "version": "1.0.0",
-  "description": "Backend IA pour l'application Jappale IA",
+  "description": "IA backend pour l'application Jappale",
   "main": "server.js",
-  "type": "module",
   "scripts": {
     "start": "node server.js"
   },
