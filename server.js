@@ -54,6 +54,8 @@ Domaine actuel : ${domain}
 });
 
 const PORT = process.env.PORT || 3000;
+
 app.listen(PORT, () => {
-  console.log("Jàppalé IA backend lancé sur le port " + PORT);
+  console.log("🚀 Jàppalé IA backend lancé sur le port " + PORT);
 });
+
