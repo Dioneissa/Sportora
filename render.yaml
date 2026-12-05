@@ -1,0 +1,25 @@
+# Blueprint Render : l'API Sportora (NestJS) en conteneur Docker.
+# Rien n'est créé tant que vous n'avez pas connecté ce dépôt dans Render (New > Blueprint).
+# Les valeurs « sync: false » sont des secrets : Render vous les demande, elles ne vont jamais dans Git.
+services:
+  - type: web
+    name: sportora-api
+    runtime: docker
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: .
+    plan: starter            # plan payant, toujours actif (le plan gratuit s'endort : synchro et direct coupés)
+    region: frankfurt        # proche de vos utilisateurs ; changez-le avant la création (non modifiable ensuite)
+    healthCheckPath: /health
+    autoDeploy: true
+    numInstances: 1          # AUTO_SYNC=on : une seule instance (sinon passer AUTO_SYNC=off sur les autres)
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: PORT, value: "3000" }
+      - { key: TRUST_PROXY, value: "1" }
+      - { key: GEO_MODE, value: header }
+      - { key: AUTO_SYNC, value: "on" }
+      - { key: SUPABASE_URL, sync: false }
+      - { key: SUPABASE_SERVICE_ROLE_KEY, sync: false }
+      - { key: CORS_ORIGINS, sync: false }   # domaines exacts de l'app web/admin, séparés par des virgules
+      - { key: GOAL_API_KEY, sync: false }
+      # IPTV : non branché dans l'API pour l'instant, ne rien saisir tant que le module n'est pas activé.

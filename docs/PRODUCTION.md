@@ -77,3 +77,21 @@ Seuls sont diffusés : les flux déclarés avec une référence de licence et de
 ## 9. Pas encore fait
 
 Notifications FCM, paiements simulés, statistiques d'usage, build Android (licences SDK à accepter : `flutter doctor --android-licenses`), DRM, tests de charge à grande échelle.
+
+## 7. Déploiement de l'API sur Render
+
+Fichiers : `render.yaml` (blueprint) et `apps/api/Dockerfile`. **Non testé ici** : le démon Docker de la machine de développement ne répond pas, et rien n'a été créé chez Render. Le premier déploiement est la première vraie validation.
+
+**Étapes (à faire par vous, dans le tableau de bord Render)**
+1. Render > *New* > *Blueprint* > choisir le dépôt GitHub `Sportora` (branche `master`). Choisir la région avant de valider (non modifiable ensuite).
+2. Saisir les 4 secrets demandés : `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (utilisez la **nouvelle** clé, voir §4), `CORS_ORIGINS`, `GOAL_API_KEY`.
+3. Vérifier `https://<service>.onrender.com/health` puis `/health/ready` (interroge la base).
+4. *Settings > Custom Domains* : ajouter `api.<votre-domaine>` et créer chez votre registrar l'enregistrement DNS que Render indique. Le HTTPS est géré par Render.
+5. Dans l'app : `"API_BASE_URL": "https://api.<votre-domaine>/v1"` dans `apps/mobile/env.json`, puis reconstruire.
+
+**Points d'attention**
+- **Plan payant obligatoire** : le plan gratuit s'endort, ce qui coupe la synchro GOAL et le direct.
+- **Une seule instance** (`AUTO_SYNC=on`). Pour en avoir plusieurs, mettre `AUTO_SYNC=off` sur les autres (§5).
+- **Pays de l'utilisateur** : `GEO_MODE=header` lit `cf-ipcountry`. À vérifier chez Render que cet en-tête est bien transmis. S'il est absent, le pays est inconnu et les flux soumis à territoire sont **refusés** (comportement sûr, mais à contrôler avant ouverture).
+- **IPTV** : les IP sortantes de Render sont partagées entre clients. Elles ne conviennent pas pour la liste d'IP autorisées du panel (voir `docs/IPTV.md`) : prévoir un petit VPS à IP fixe pour le relais IPTV.
+- Les secrets ne vont jamais dans Git ni dans l'app (`.env` est ignoré).
