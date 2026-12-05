@@ -31,7 +31,7 @@ describe('normalizeEspn', () => {
     const [m] = normalizeEspn(soccerEvent, team, 'Premier League', 'soccer-eng.1', 'football');
     expect(m).toMatchObject({ provider: 'espn', externalId: 'soccer-eng.1:700', status: 'live', homeScore: 2, awayScore: 1 });
     expect(m.home.name).toBe('Liverpool');
-    expect(m.home.externalId).toBe('soccer-eng.1:8'); // préfixé par la ligue : pas de collision entre sports
+    expect(m.home.externalId).toBe('soccer:8'); // préfixé par le sport (pas la ligue) : même club = même identifiant partout
     expect(m.stats).toMatchObject({ clock: "67'", broadcasts: ['Sky Sports', 'beIN'], venue: 'Anfield' });
   });
 

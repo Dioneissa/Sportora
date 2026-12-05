@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -109,6 +110,105 @@ void main() {
       await tester.pumpWidget(SportoraApp(api: api));
       await tester.pumpAndSettle();
       expect(find.text('Aucun match pour le moment'), findsOneWidget);
+    });
+  });
+
+  group('Design Nuit de match', () {
+    testWidgets('carte en direct : minute, diffuseurs et score', (tester) async {
+      final j = _match('m9', 'live', h: 2, a: 1)
+        ..['stats'] = {'clock': "67'", 'broadcasts': ['beIN SPORTS', 'Sky Sports']};
+      final api = _api((r) async => r.url.path.endsWith('/sports') ? _json(_sports) : _json([j]));
+      await tester.pumpWidget(SportoraApp(api: api));
+      await tester.pumpAndSettle();
+      expect(find.text('EN DIRECT'), findsOneWidget);
+      expect(find.text(" · 67'"), findsOneWidget);
+      expect(find.text('2 – 1'), findsOneWidget);
+      expect(find.text('beIN SPORTS · Sky Sports'), findsOneWidget);
+    });
+    testWidgets('navigation : Chaînes puis Profil', (tester) async {
+      final api = _api((r) async {
+        if (r.url.path.endsWith('/channels')) {
+          return _json([{'id': 'c1', 'name': 'Stadium', 'country': 'US', 'logoUrl': null, 'url': 'https://x/y.m3u8'}]);
+        }
+        return r.url.path.endsWith('/sports') ? _json(_sports) : _json([]);
+      });
+      await tester.pumpWidget(SportoraApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Chaînes'));
+      await tester.pumpAndSettle();
+      expect(find.text('Stadium'), findsOneWidget);
+      await tester.tap(find.text('Profil'));
+      await tester.pumpAndSettle();
+      expect(find.text('Invité'), findsOneWidget);
+    });
+  });
+
+  group('Explorer et Favoris', () {
+    final sent = <String>[];
+    Future<http.Response> handler(http.Request r) async {
+      final path = r.url.path;
+      if (path.endsWith('/sports')) return _json(_sports);
+      if (path.endsWith('/competitions/popular')) {
+        return _json([{'id': 'c1', 'name': 'English Premier League', 'sport': 'Football', 'matches': 9, 'live': 4}]);
+      }
+      if (path.endsWith('/search')) {
+        return _json({'teams': [{'id': 't1', 'name': 'Liverpool', 'logoUrl': null, 'sport': 'Football'}], 'competitions': []});
+      }
+      if (path.endsWith('/me/favorites/details')) {
+        return _json({
+          'teams': [{'id': 't1', 'name': 'Liverpool', 'logoUrl': null,
+            'next': {'matchId': 'm1', 'startsAt': '2026-12-06T20:45:00+00:00', 'status': 'scheduled', 'opponent': 'Chelsea'}}],
+          'competitions': [{'id': 'c1', 'name': 'English Premier League'}],
+          'sports': [],
+        });
+      }
+      if (path.endsWith('/me/favorites') && r.method == 'GET') return _json([]);
+      if (path.contains('/me/favorites')) { sent.add('${r.method} ${r.body}'); return _json({'ok': true}); }
+      if (r.url.queryParameters['status'] == 'live') return _json([_match('m1', 'live', h: 1, a: 0)]);
+      return _json([]);
+    }
+
+    testWidgets('Explorer : sports avec direct, compétitions actives, recherche et suivi', (tester) async {
+      sent.clear();
+      await tester.pumpWidget(SportoraApp(api: _api(handler, token: 'tok')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Explorer'));
+      await tester.pumpAndSettle();
+      expect(find.text('● 1 en direct'), findsOneWidget); // football : 1 match en direct
+      expect(find.text('English Premier League'), findsOneWidget);
+      expect(find.text('● 4 en direct'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'liver');
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(find.text('Liverpool'), findsOneWidget);
+      final heart = find.descendant(of: find.byType(ListTile), matching: find.byIcon(Icons.favorite_border));
+      await tester.tap(heart);
+      await tester.pumpAndSettle();
+      expect(sent, ['PUT {"kind":"team","refId":"t1"}']);
+      expect(find.descendant(of: find.byType(ListTile), matching: find.byIcon(Icons.favorite)), findsOneWidget);
+    });
+
+    testWidgets('Favoris : équipe suivie avec son prochain match', (tester) async {
+      await tester.pumpWidget(SportoraApp(api: _api(handler, token: 'tok')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Favoris'));
+      await tester.pumpAndSettle();
+      expect(find.text('Liverpool'), findsOneWidget);
+      expect(find.textContaining('contre Chelsea'), findsOneWidget);
+      expect(find.text('English Premier League'), findsOneWidget);
+    });
+
+    testWidgets('Favoris sans connexion : invite à se connecter', (tester) async {
+      final api = _api((r) async => r.url.path.endsWith('/me/favorites/details')
+          ? _json({'message': 'x'}, 401)
+          : r.url.path.endsWith('/sports') ? _json(_sports) : _json([]));
+      await tester.pumpWidget(SportoraApp(api: api));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Favoris'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Connectez-vous pour retrouver'), findsOneWidget);
+      expect(find.text('Se connecter'), findsOneWidget);
     });
   });
 }

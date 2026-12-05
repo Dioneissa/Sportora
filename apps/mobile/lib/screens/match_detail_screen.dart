@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
+import '../theme.dart';
 import '../widgets/match_card.dart';
 import 'login_screen.dart';
 import '../config.dart';
@@ -25,16 +26,39 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
     return Scaffold(
       appBar: AppBar(title: Text(m.competition)),
       body: ListView(padding: const EdgeInsets.all(16), children: [
-        Text('${m.homeName}  ${m.hasScore ? '${m.homeScore} - ${m.awayScore}' : 'vs'}  ${m.awayName}',
-            style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
-        const SizedBox(height: 4),
-        Text(m.status == MatchStatus.live && (m.clock ?? '').isNotEmpty
-                ? 'EN DIRECT · ${m.clock}${(m.detail ?? '').isNotEmpty ? ' · ${m.detail}' : ''}'
-                : formatKickoff(m.startsAt),
-            textAlign: TextAlign.center),
+        Row(children: [
+          Expanded(child: Column(children: [
+            Crest(name: m.homeName, logoUrl: m.homeLogo, size: 56),
+            const SizedBox(height: 8),
+            Text(m.homeName, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ])),
+          Text(m.hasScore ? '${m.homeScore} – ${m.awayScore}' : 'vs',
+              style: display(m.hasScore ? 52 : 28,
+                  color: m.status == MatchStatus.live ? AppColors.accent : AppColors.text)),
+          Expanded(child: Column(children: [
+            Crest(name: m.awayName, logoUrl: m.awayLogo, size: 56),
+            const SizedBox(height: 8),
+            Text(m.awayName, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700)),
+          ])),
+        ]),
+        const SizedBox(height: 10),
+        Center(
+          child: m.status == MatchStatus.live
+              ? LiveBadge(detail: liveDetail(m))
+              : Text(formatKickoff(m.startsAt), style: const TextStyle(color: AppColors.muted)),
+        ),
         if (m.broadcasts.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Text('Où regarder : ${m.broadcasts.join(', ')}', textAlign: TextAlign.center),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(children: [
+                const Icon(Icons.tv, size: 20, color: AppColors.muted),
+                const SizedBox(width: 10),
+                Expanded(child: Text('Où regarder : ${m.broadcasts.join(', ')}')),
+              ]),
+            ),
+          ),
         ],
         const SizedBox(height: 16),
         FutureBuilder<StreamInfo>(
@@ -95,7 +119,7 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(8)),
+        decoration: BoxDecoration(color: AppColors.surface, border: Border.all(color: AppColors.line), borderRadius: BorderRadius.circular(12)),
         child: Text(text, textAlign: TextAlign.center),
       );
 }

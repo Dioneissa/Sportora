@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
-import 'screens/home_screen.dart';
+import 'screens/shell.dart';
 import 'services/api_client.dart';
+import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,11 +25,7 @@ class SportoraApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Sportora',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          useMaterial3: true,
-          brightness: Brightness.dark,
-          colorSchemeSeed: const Color(0xFF00C853),
-        ),
-        home: HomeScreen(api: api),
+        theme: buildTheme(),
+        home: AppShell(api: api),
       );
 }

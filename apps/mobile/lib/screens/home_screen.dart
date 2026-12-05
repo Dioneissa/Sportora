@@ -1,12 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
-import '../config.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
+import '../theme.dart';
 import '../widgets/match_card.dart';
-import 'channels_screen.dart';
-import 'login_screen.dart';
 import 'match_detail_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -57,53 +54,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _account() async {
-    if (!Config.authEnabled) return;
-    final auth = Supabase.instance.client.auth;
-    if (auth.currentSession != null) {
-      await auth.signOut();
-      if (mounted) setState(() {});
-    } else {
-      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LoginScreen()));
-      if (mounted) setState(() {});
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final signedIn = Config.authEnabled && Supabase.instance.client.auth.currentSession != null;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('SPORTORA'),
-        actions: [
-          IconButton(
-            tooltip: 'Chaînes en direct',
-            icon: const Icon(Icons.live_tv),
-            onPressed: () => Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => ChannelsScreen(api: widget.api))),
-          ),
-          if (Config.authEnabled)
-            IconButton(
-              tooltip: signedIn ? 'Se déconnecter' : 'Se connecter',
-              icon: Icon(signedIn ? Icons.logout : Icons.person_outline),
-              onPressed: _account,
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Wordmark(), toolbarHeight: 60),
       body: Column(children: [
         SizedBox(
           height: 56,
           child: ListView(scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), children: [
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10), children: [
             _chip('Tous', _sport == null, () { _sport = null; _load(); }),
             for (final s in _sports)
               _chip(s.name, _sport == s.slug, () { _sport = s.slug; _load(); }),
           ]),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(children: [
             FilterChip(label: const Text('En direct'), selected: _liveOnly,
+                labelStyle: TextStyle(fontWeight: FontWeight.w600, color: _liveOnly ? AppColors.onAccent : AppColors.text),
                 onSelected: (v) { _liveOnly = v; _load(); }),
           ]),
         ),
@@ -114,7 +83,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _chip(String label, bool selected, VoidCallback onTap) => Padding(
         padding: const EdgeInsets.only(right: 8),
-        child: ChoiceChip(label: Text(label), selected: selected, onSelected: (_) => onTap()),
+        child: ChoiceChip(
+            label: Text(label),
+            labelStyle: TextStyle(fontWeight: FontWeight.w600, color: selected ? AppColors.onAccent : AppColors.text),
+            selected: selected,
+            showCheckmark: false,
+            onSelected: (_) => onTap()),
       );
 
   Widget _body() {
@@ -134,7 +108,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return GridView.builder(
           padding: const EdgeInsets.all(12),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols, mainAxisExtent: 162, crossAxisSpacing: 8, mainAxisSpacing: 8),
+              crossAxisCount: cols, mainAxisExtent: 168, crossAxisSpacing: 8, mainAxisSpacing: 8),
           itemCount: _matches.length,
           itemBuilder: (_, i) => MatchCard(
             match: _matches[i],

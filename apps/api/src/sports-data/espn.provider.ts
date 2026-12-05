@@ -72,6 +72,7 @@ function statsOf(c: Obj): Record<string, unknown> {
 
 interface Side { id: string; name: string; logo: string | null; score: number | null }
 
+/** `key` = chemin du sport ESPN (ex. soccer) : un club garde le même identifiant dans toutes ses compétitions. */
 function mapTeam(c: Obj, key: string): Side | null {
   const t = c.team;
   if (!t?.id || !(t.displayName ?? t.name)) return null;
@@ -89,6 +90,7 @@ function mapAthlete(c: Obj, key: string, tennis: boolean): Side | null {
 
 export function normalizeEspn(ev: Obj, league: League, compName: string, leagueKey: string, sportSlug: string): NormalizedMatch[] {
   const out: NormalizedMatch[] = [];
+  const sportPath = league.path.split('/')[0];
   const comps: Obj[] = league.shape === 'tennis'
     ? (ev.groupings ?? []).flatMap((g: Obj) => g.competitions ?? [])
     : ev.competitions ?? [];
@@ -99,10 +101,10 @@ export function normalizeEspn(ev: Obj, league: League, compName: string, leagueK
     if (league.shape === 'team') {
       const h = cs.find((x) => x.homeAway === 'home') ?? cs[0];
       const a = cs.find((x) => x.homeAway === 'away') ?? cs[1];
-      sides = [mapTeam(h, leagueKey), mapTeam(a, leagueKey)];
+      sides = [mapTeam(h, sportPath), mapTeam(a, sportPath)];
     } else {
       const sorted = [...cs].sort((x, y) => (x.order ?? 0) - (y.order ?? 0));
-      sides = [mapAthlete(sorted[0], 'ath', league.shape === 'tennis'), mapAthlete(sorted[1], 'ath', league.shape === 'tennis')];
+      sides = [mapAthlete(sorted[0], `ath-${sportPath}`, league.shape === 'tennis'), mapAthlete(sorted[1], `ath-${sportPath}`, league.shape === 'tennis')];
     }
     const [home, away] = sides;
     const date = new Date(c.date ?? c.startDate ?? ev.date);

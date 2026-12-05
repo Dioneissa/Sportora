@@ -42,6 +42,47 @@ export class MeController {
     return data;
   }
 
+
+  /** Favoris avec noms et prochain match de chaque équipe, pour l'écran « Favoris ». */
+  @Get('favorites/details')
+  async favoriteDetails(@Req() req: Req_) {
+    const { data: favs, error } = await this.db.admin.from('favorites').select('kind,ref_id').eq('user_id', req.user.id);
+    if (error) throw new InternalServerErrorException();
+    const ids = (kind: string) => (favs ?? []).filter((f) => f.kind === kind).map((f) => f.ref_id as string);
+    const [teamIds, compIds, sportIds] = [ids('team'), ids('competition'), ids('sport')];
+    const [teams, comps, sports] = await Promise.all([
+      teamIds.length ? this.db.admin.from('teams').select('id,name,logo_url').in('id', teamIds) : { data: [], error: null },
+      compIds.length ? this.db.admin.from('competitions').select('id,name').in('id', compIds) : { data: [], error: null },
+      sportIds.length ? this.db.admin.from('sports').select('id,slug,name').in('id', sportIds) : { data: [], error: null },
+    ]);
+    if (teams.error || comps.error || sports.error) throw new InternalServerErrorException();
+
+    // Prochain match (en direct ou à venir) de chaque équipe suivie, en une seule requête.
+    const next = new Map<string, { matchId: string; startsAt: string; status: string; opponent: string }>();
+    if (teamIds.length) {
+      const list = teamIds.join(',');
+      const { data: ms } = await this.db.admin.from('matches')
+        .select('id,starts_at,status,home_team_id,away_team_id,home:teams!home_team_id(name),away:teams!away_team_id(name)')
+        .or(`home_team_id.in.(${list}),away_team_id.in.(${list})`)
+        .in('status', ['live', 'scheduled'])
+        .gte('starts_at', new Date(Date.now() - 3 * 3600_000).toISOString())
+        .order('starts_at', { ascending: true }).limit(200);
+      for (const m of ms ?? []) {
+        for (const [tid, opp] of [[m.home_team_id, m.away], [m.away_team_id, m.home]] as const) {
+          if (teamIds.includes(tid as string) && !next.has(tid as string)) {
+            next.set(tid as string, { matchId: m.id as string, startsAt: m.starts_at as string, status: m.status as string,
+              opponent: ((opp as unknown as { name?: string })?.name) ?? '' });
+          }
+        }
+      }
+    }
+    return {
+      teams: (teams.data ?? []).map((t) => ({ id: t.id, name: t.name, logoUrl: t.logo_url, next: next.get(t.id as string) ?? null })),
+      competitions: comps.data ?? [],
+      sports: sports.data ?? [],
+    };
+  }
+
   @Put('favorites')
   async addFavorite(@Req() req: Req_, @Body() raw: unknown) {
     const p = favorite.safeParse(raw);

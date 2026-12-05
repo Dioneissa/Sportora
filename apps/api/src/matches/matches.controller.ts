@@ -7,6 +7,8 @@ const query = z.object({
   status: z.enum(['scheduled', 'live', 'finished', 'postponed', 'cancelled']).optional(),
   sport: z.string().regex(/^[a-z0-9-]+$/).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  competition: z.string().uuid().optional(),
+  team: z.string().uuid().optional(),
 });
 
 @Controller('matches')
@@ -22,8 +24,8 @@ export class MatchesController {
   async list(@Query() raw: Record<string, unknown>) {
     const parsed = query.safeParse(raw);
     if (!parsed.success) throw new BadRequestException('Paramètres invalides');
-    const { status, sport, limit } = parsed.data;
-    const key = `${status ?? ''}|${sport ?? ''}|${limit}`;
+    const { status, sport, limit, competition, team } = parsed.data;
+    const key = `${status ?? ''}|${sport ?? ''}|${limit}|${competition ?? ''}|${team ?? ''}`;
     const hit = this.cache.get(key);
     if (hit && Date.now() - hit.at < MatchesController.TTL_MS) return hit.data;
 
@@ -33,8 +35,13 @@ export class MatchesController {
       .order('starts_at', { ascending: true })
       .limit(limit);
     if (status) q = q.eq('status', status);
-    // Sans filtre : matchs en direct + ceux commencés depuis moins de 6 h ou à venir (pas les vieux résultats).
-    else q = q.or(`status.eq.live,starts_at.gte.${new Date(Date.now() - 6 * 3600_000).toISOString()}`);
+    // Filtre par compétition ou équipe : les 7 derniers jours et à venir. Sinon (accueil) : en direct + commencés depuis < 6 h ou à venir.
+    if (competition) q = q.eq('competition_id', competition);
+    if (team) q = q.or(`home_team_id.eq.${team},away_team_id.eq.${team}`);
+    if (!status) {
+      if (competition || team) q = q.gte('starts_at', new Date(Date.now() - 7 * 86400_000).toISOString());
+      else q = q.or(`status.eq.live,starts_at.gte.${new Date(Date.now() - 6 * 3600_000).toISOString()}`);
+    }
     if (sport) q = q.eq('competitions.sports.slug', sport);
 
     const { data, error } = await q;

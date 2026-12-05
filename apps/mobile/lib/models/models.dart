@@ -87,3 +87,76 @@ class LiveChannel {
       id: j['id'] as String, name: j['name'] as String, url: j['url'] as String,
       country: j['country'] as String?, logoUrl: j['logoUrl'] as String?);
 }
+
+/// Résultat de recherche : une équipe ou une compétition.
+class SearchHit {
+  final String kind; // 'team' | 'competition'
+  final String id, name;
+  final String? logoUrl, sport;
+  const SearchHit({required this.kind, required this.id, required this.name, this.logoUrl, this.sport});
+}
+
+class SearchResults {
+  final List<SearchHit> teams, competitions;
+  const SearchResults({this.teams = const [], this.competitions = const []});
+  bool get isEmpty => teams.isEmpty && competitions.isEmpty;
+  factory SearchResults.fromJson(Map<String, dynamic> j) => SearchResults(
+        teams: ((j['teams'] ?? const []) as List)
+            .map((e) => _hit('team', e as Map<String, dynamic>)).toList(),
+        competitions: ((j['competitions'] ?? const []) as List)
+            .map((e) => _hit('competition', e as Map<String, dynamic>)).toList(),
+      );
+  static SearchHit _hit(String kind, Map<String, dynamic> e) => SearchHit(
+      kind: kind, id: e['id'] as String, name: e['name'] as String,
+      logoUrl: e['logoUrl'] as String?, sport: e['sport'] as String?);
+}
+
+class PopularCompetition {
+  final String id, name, sport;
+  final int matches, live;
+  const PopularCompetition({required this.id, required this.name, required this.sport, required this.matches, required this.live});
+  factory PopularCompetition.fromJson(Map<String, dynamic> j) => PopularCompetition(
+      id: j['id'] as String, name: j['name'] as String, sport: (j['sport'] ?? '') as String,
+      matches: (j['matches'] ?? 0) as int, live: (j['live'] ?? 0) as int);
+}
+
+class NextMatch {
+  final String matchId, opponent;
+  final DateTime startsAt;
+  final MatchStatus status;
+  const NextMatch({required this.matchId, required this.opponent, required this.startsAt, required this.status});
+  factory NextMatch.fromJson(Map<String, dynamic> j) => NextMatch(
+      matchId: j['matchId'] as String, opponent: (j['opponent'] ?? '') as String,
+      startsAt: DateTime.parse(j['startsAt'] as String).toLocal(), status: parseStatus(j['status'] as String?));
+}
+
+class FavoriteTeam {
+  final String id, name;
+  final String? logoUrl;
+  final NextMatch? next;
+  const FavoriteTeam({required this.id, required this.name, this.logoUrl, this.next});
+  factory FavoriteTeam.fromJson(Map<String, dynamic> j) => FavoriteTeam(
+      id: j['id'] as String, name: j['name'] as String, logoUrl: j['logoUrl'] as String?,
+      next: j['next'] == null ? null : NextMatch.fromJson(j['next'] as Map<String, dynamic>));
+}
+
+class FavoriteItem {
+  final String id, name;
+  const FavoriteItem({required this.id, required this.name});
+}
+
+class Favorites {
+  final List<FavoriteTeam> teams;
+  final List<FavoriteItem> competitions, sports;
+  const Favorites({this.teams = const [], this.competitions = const [], this.sports = const []});
+  bool get isEmpty => teams.isEmpty && competitions.isEmpty && sports.isEmpty;
+  factory Favorites.fromJson(Map<String, dynamic> j) {
+    List<FavoriteItem> items(Object? v) => ((v ?? const []) as List)
+        .map((e) => FavoriteItem(id: (e as Map<String, dynamic>)['id'] as String, name: e['name'] as String)).toList();
+    return Favorites(
+      teams: ((j['teams'] ?? const []) as List).map((e) => FavoriteTeam.fromJson(e as Map<String, dynamic>)).toList(),
+      competitions: items(j['competitions']),
+      sports: items(j['sports']),
+    );
+  }
+}
