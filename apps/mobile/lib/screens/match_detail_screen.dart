@@ -1,0 +1,159 @@
+import 'package:chewie/chewie.dart';
+import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:video_player/video_player.dart';
+import '../models/models.dart';
+import '../services/api_client.dart';
+import '../widgets/match_card.dart';
+import 'login_screen.dart';
+import '../config.dart';
+
+class MatchDetailScreen extends StatefulWidget {
+  final MatchItem match;
+  final ApiClient api;
+  const MatchDetailScreen({super.key, required this.match, required this.api});
+  @override
+  State<MatchDetailScreen> createState() => _MatchDetailScreenState();
+}
+
+class _MatchDetailScreenState extends State<MatchDetailScreen> {
+  late Future<StreamInfo> _streams = widget.api.streams(widget.match.id);
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.match;
+    return Scaffold(
+      appBar: AppBar(title: Text(m.competition)),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text('${m.homeName}  ${m.hasScore ? '${m.homeScore} - ${m.awayScore}' : 'vs'}  ${m.awayName}',
+            style: Theme.of(context).textTheme.headlineSmall, textAlign: TextAlign.center),
+        const SizedBox(height: 4),
+        Text(m.status == MatchStatus.live && (m.clock ?? '').isNotEmpty
+                ? 'EN DIRECT · ${m.clock}${(m.detail ?? '').isNotEmpty ? ' · ${m.detail}' : ''}'
+                : formatKickoff(m.startsAt),
+            textAlign: TextAlign.center),
+        if (m.broadcasts.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text('Où regarder : ${m.broadcasts.join(', ')}', textAlign: TextAlign.center),
+        ],
+        const SizedBox(height: 16),
+        FutureBuilder<StreamInfo>(
+          future: _streams,
+          builder: (context, snap) {
+            if (snap.connectionState != ConnectionState.done) {
+              return const Padding(padding: EdgeInsets.all(32),
+                  child: Center(child: CircularProgressIndicator()));
+            }
+            if (snap.hasError) return _error(snap.error);
+            final info = snap.data!;
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (info.sources.isNotEmpty)
+                SourcePlayer(sources: info.sources)
+              else
+                const _Notice('Aucun flux autorisé pour votre pays ou votre abonnement.'),
+              for (final url in info.officialLinks)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.open_in_new),
+                    label: const Text('Regarder chez le diffuseur officiel'),
+                    onPressed: () => launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
+                  ),
+                ),
+            ]);
+          },
+        ),
+      ]),
+    );
+  }
+
+  Widget _error(Object? e) {
+    final unauthorized = e is ApiException && e.unauthorized;
+    return Column(children: [
+      _Notice(unauthorized ? 'Connectez-vous pour accéder aux flux.' : '$e'),
+      const SizedBox(height: 8),
+      if (unauthorized && Config.authEnabled)
+        FilledButton(
+          onPressed: () async {
+            final ok = await Navigator.of(context)
+                .push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
+            if (ok == true) setState(() => _streams = widget.api.streams(widget.match.id));
+          },
+          child: const Text('Se connecter'),
+        )
+      else
+        FilledButton(
+            onPressed: () => setState(() => _streams = widget.api.streams(widget.match.id)),
+            child: const Text('Réessayer')),
+    ]);
+  }
+}
+
+class _Notice extends StatelessWidget {
+  final String text;
+  const _Notice(this.text);
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(8)),
+        child: Text(text, textAlign: TextAlign.center),
+      );
+}
+
+/// Lit la première source ; en cas d'échec de lecture, bascule automatiquement sur la suivante.
+class SourcePlayer extends StatefulWidget {
+  final List<StreamSource> sources;
+  const SourcePlayer({super.key, required this.sources});
+  @override
+  State<SourcePlayer> createState() => _SourcePlayerState();
+}
+
+class _SourcePlayerState extends State<SourcePlayer> {
+  VideoPlayerController? _video;
+  ChewieController? _chewie;
+  int _index = 0;
+  bool _failedAll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    while (_index < widget.sources.length) {
+      final s = widget.sources[_index];
+      // DRM : non pris en charge dans cette version. On passe à la source suivante sans contournement.
+      if (s.drm == null) {
+        final c = VideoPlayerController.networkUrl(Uri.parse(s.url));
+        try {
+          await c.initialize();
+          _video = c;
+          _chewie = ChewieController(videoPlayerController: c, autoPlay: true, aspectRatio: c.value.aspectRatio);
+          if (mounted) setState(() {});
+          return;
+        } catch (_) {
+          await c.dispose();
+        }
+      }
+      _index++;
+    }
+    if (mounted) setState(() => _failedAll = true);
+  }
+
+  @override
+  void dispose() {
+    _chewie?.dispose();
+    _video?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failedAll) return const _Notice('Aucune source lisible pour le moment.');
+    if (_chewie == null) {
+      return const AspectRatio(aspectRatio: 16 / 9, child: Center(child: CircularProgressIndicator()));
+    }
+    return AspectRatio(aspectRatio: _video!.value.aspectRatio, child: Chewie(controller: _chewie!));
+  }
+}

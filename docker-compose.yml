@@ -1,0 +1,23 @@
+# Lancement local de toute la pile : docker compose up --build
+# Lit les valeurs dans un fichier .env à la racine (voir .env.example). Supabase reste hébergé (cloud).
+services:
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    env_file: ./apps/api/.env
+    environment:
+      NODE_ENV: production
+      GEO_MODE: header
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002}
+    ports: ["3000:3000"]
+    restart: unless-stopped
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:-http://localhost:3000/v1}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_KEY: ${NEXT_PUBLIC_SUPABASE_KEY}
+    ports: ["3002:3002"]
+    depends_on: [api]
+    restart: unless-stopped

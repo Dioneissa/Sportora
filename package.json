@@ -1,0 +1,1 @@
+﻿{ "name": "sportora", "private": true, "workspaces": ["apps/api","apps/admin","packages/*"], "scripts": { "api:dev": "npm run start:dev -w apps/api", "api:test": "npm test -w apps/api", "api:build": "npm run build -w apps/api" } }
