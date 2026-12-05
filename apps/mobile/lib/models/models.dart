@@ -15,7 +15,7 @@ Map<String, dynamic> _map(Object? v) => v is Map ? Map<String, dynamic>.from(v) 
 
 class MatchItem {
   final String id, competition, sportSlug, homeName, awayName;
-  final String? homeLogo, awayLogo;
+  final String? homeLogo, awayLogo, competitionId;
   final DateTime startsAt;
   final MatchStatus status;
   final int? homeScore, awayScore;
@@ -25,7 +25,7 @@ class MatchItem {
 
   const MatchItem({
     required this.id, required this.competition, required this.sportSlug,
-    required this.homeName, required this.awayName, this.homeLogo, this.awayLogo,
+    required this.homeName, required this.awayName, this.homeLogo, this.awayLogo, this.competitionId,
     required this.startsAt, required this.status, this.homeScore, this.awayScore,
     this.clock, this.detail, this.broadcasts = const [],
   });
@@ -39,6 +39,7 @@ class MatchItem {
     return MatchItem(
       id: j['id'] as String,
       competition: (comp['name'] ?? '') as String,
+      competitionId: comp['id'] as String?,
       sportSlug: (sport['slug'] ?? '') as String,
       homeName: (home['name'] ?? 'Équipe A') as String,
       awayName: (away['name'] ?? 'Équipe B') as String,

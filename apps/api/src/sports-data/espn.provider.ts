@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { unofficialDataAllowed } from '../config/flags.js';
 import type { MatchStatus, NormalizedMatch, SportsDataProvider } from './types.js';
 
 /**
@@ -139,7 +140,7 @@ export class EspnProvider implements SportsDataProvider {
 
   async fetchDay(date: string, sportSlug: string): Promise<NormalizedMatch[]> {
     const leagues = LEAGUES[sportSlug];
-    if (!leagues) return [];
+    if (!leagues || !unofficialDataAllowed(process.env)) return []; // API non officielle : coupée en production sans accord explicite
     const ymd = date.replaceAll('-', '');
     const now = Date.now();
     const queue = leagues.filter((l) => (this.emptyUntil.get(`${ymd}|${l.path}`) ?? 0) < now);

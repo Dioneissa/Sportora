@@ -85,4 +85,27 @@ class ApiClient {
 
   Future<StreamInfo> streams(String matchId) async =>
       StreamInfo.fromJson(await _get('/matches/$matchId/streams'));
+
+  /// Enveloppe {state: ok|unavailable|error, source, fetchedAt, data} — l'absence de donnée est un état, pas une valeur par défaut.
+  Future<Map<String, dynamic>> matchDetails(String matchId) async =>
+      Map<String, dynamic>.from(await _get('/matches/$matchId/details') as Map);
+
+  Future<Map<String, dynamic>> standings(String competitionId, {String scope = 'overall'}) async =>
+      Map<String, dynamic>.from(await _get('/competitions/$competitionId/standings', {'scope': scope}) as Map);
+
+  Future<List<Map<String, dynamic>>> competitionTeams(String competitionId) async =>
+      ((await _get('/competitions/$competitionId/teams')) as List).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+  Future<Map<String, dynamic>> scorers(String competitionId) async =>
+      Map<String, dynamic>.from(await _get('/competitions/$competitionId/scorers') as Map);
+
+  /// Matchs d'un jour calendaire local ([date] = AAAA-MM-JJ) ; [tz] = décalage UTC de l'appareil.
+  Future<List<MatchItem>> schedule(DateTime date) async {
+    final off = date.timeZoneOffset;
+    final sign = off.isNegative ? '-' : '+';
+    final a = off.abs();
+    final tz = '$sign${a.inHours}:${(a.inMinutes % 60).toString().padLeft(2, '0')}';
+    final d = '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+    return ((await _get('/schedule', {'date': d, 'tz': tz})) as List).map((e) => MatchItem.fromJson(e)).toList();
+  }
 }

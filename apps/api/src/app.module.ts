@@ -5,6 +5,9 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AdminApiController } from "./admin/admin-api.controller.js";
 import { AuthGuard } from './auth/auth.guard.js';
 import { validateEnv } from './config/env.js';
+import { CompetitionDataService } from './competition-data/competition-data.service.js';
+import { CompetitionsController } from './competition-data/competitions.controller.js';
+import { EspnDetailProvider } from './competition-data/espn-detail.provider.js';
 import { ExploreController } from './explore/explore.controller.js';
 import { HealthController } from './health/health.controller.js';
 import { MatchesController } from './matches/matches.controller.js';
@@ -23,9 +26,9 @@ import { SupabaseModule } from './supabase/supabase.module.js';
     SupabaseModule,
     SportsDataModule,
   ],
-  controllers: [SportsController, MatchesController, StreamingController, MeController, AdminApiController, ChannelsController, HealthController, ExploreController],
+  controllers: [SportsController, MatchesController, StreamingController, MeController, AdminApiController, ChannelsController, HealthController, ExploreController, CompetitionsController],
   providers: [
-    ChannelsService,
+    ChannelsService, CompetitionDataService, EspnDetailProvider,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
   ],

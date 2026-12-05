@@ -9,7 +9,9 @@ class MatchesListScreen extends StatefulWidget {
   final ApiClient api;
   final String title;
   final String? sport, competition, team;
-  const MatchesListScreen({super.key, required this.api, required this.title, this.sport, this.competition, this.team});
+  /// Intégré dans un onglet : pas de barre d'application propre.
+  final bool embedded;
+  const MatchesListScreen({super.key, required this.api, required this.title, this.sport, this.competition, this.team, this.embedded = false});
   @override
   State<MatchesListScreen> createState() => _MatchesListScreenState();
 }
@@ -48,7 +50,7 @@ class _MatchesListScreenState extends State<MatchesListScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
+        appBar: widget.embedded ? null : AppBar(title: Text(widget.title)),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _error != null

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import 'competition_screen.dart';
 import 'matches_list_screen.dart';
 
 /// Explorer : recherche d'équipes/compétitions, sports avec nombre de matchs en direct, compétitions actives.
@@ -98,7 +99,9 @@ class _ExploreScreenState extends State<ExploreScreen> {
 
   void _open(String title, {String? sport, String? competition, String? team}) =>
       Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => MatchesListScreen(api: widget.api, title: title, sport: sport, competition: competition, team: team)));
+          builder: (_) => competition != null
+              ? CompetitionScreen(api: widget.api, competitionId: competition, name: title)
+              : MatchesListScreen(api: widget.api, title: title, sport: sport, competition: competition, team: team)));
 
   @override
   Widget build(BuildContext context) => Scaffold(

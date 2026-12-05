@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import 'scores_screen.dart';
 import '../widgets/match_card.dart';
 import 'match_detail_screen.dart';
 
@@ -57,7 +58,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Wordmark(), toolbarHeight: 60),
+      appBar: AppBar(title: const Wordmark(), toolbarHeight: 60, actions: [
+        IconButton(
+          tooltip: 'Scores par jour',
+          icon: const Icon(Icons.calendar_month_outlined),
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ScoresScreen(api: widget.api))),
+        ),
+      ]),
       body: Column(children: [
         SizedBox(
           height: 56,
