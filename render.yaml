@@ -7,7 +7,7 @@ services:
     runtime: docker
     dockerfilePath: ./apps/api/Dockerfile
     dockerContext: .
-    plan: starter            # plan payant, toujours actif (le plan gratuit s'endort : synchro et direct coupés)
+    plan: free               # TEST uniquement : s'endort après ~15 min (synchro GOAL et direct coupés). Passer à starter pour le lancement.
     region: frankfurt        # proche de vos utilisateurs ; changez-le avant la création (non modifiable ensuite)
     healthCheckPath: /health
     autoDeploy: true
