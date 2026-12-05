@@ -17,8 +17,10 @@ class ApiClient {
   final String baseUrl;
   final http.Client _http;
   final TokenProvider _token;
+  /// Identifiant anonyme de cet appareil (limite d'appareils Premium).
+  final String? deviceId;
 
-  ApiClient({required this.baseUrl, http.Client? client, TokenProvider? token})
+  ApiClient({required this.baseUrl, http.Client? client, TokenProvider? token, this.deviceId})
       : _http = client ?? http.Client(),
         _token = token ?? (() => null);
 
@@ -30,12 +32,17 @@ class ApiClient {
     final t = _token();
     try {
       final req = http.Request(method, uri)
-        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), if (body != null) 'Content-Type': 'application/json'});
+        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, if (body != null) 'Content-Type': 'application/json'});
       if (body != null) req.body = jsonEncode(body);
       final res = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 15)));
-      if (res.statusCode == 200) return jsonDecode(utf8.decode(res.bodyBytes));
+      if (res.statusCode == 200 || res.statusCode == 201) return jsonDecode(utf8.decode(res.bodyBytes));
+      // Messages métier explicites (limite d'appareils, paiement indisponible…) ; sinon message générique.
+      String? msg;
+      if ({400, 403, 404, 503}.contains(res.statusCode)) {
+        try { final m = jsonDecode(utf8.decode(res.bodyBytes)); if (m is Map && m['message'] is String) msg = m['message'] as String; } catch (_) {}
+      }
       throw ApiException(
-          res.statusCode == 401 ? 'Connexion requise' : 'Erreur serveur (${res.statusCode})',
+          res.statusCode == 401 ? 'Connexion requise' : (msg ?? 'Erreur serveur (${res.statusCode})'),
           res.statusCode);
     } on ApiException {
       rethrow;
@@ -108,4 +115,27 @@ class ApiClient {
     final d = '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
     return ((await _get('/schedule', {'date': d, 'tz': tz})) as List).map((e) => MatchItem.fromJson(e)).toList();
   }
+
+  // ---------- Premium ----------
+  /// {paymentsMode: simulated|off, plans: [...]} — offres actives et tarifées uniquement.
+  Future<({String paymentsMode, List<PlanOffer> plans})> plans() async {
+    final j = Map<String, dynamic>.from(await _get('/plans') as Map);
+    return (paymentsMode: (j['paymentsMode'] ?? 'off') as String,
+        plans: ((j['plans'] ?? const []) as List).map((e) => PlanOffer.fromJson(Map<String, dynamic>.from(e as Map))).toList());
+  }
+
+  Future<Map<String, dynamic>> subscription() async => Map<String, dynamic>.from(await _get('/me/subscription') as Map);
+  Future<void> cancelSubscription() => _send('POST', '/me/subscription/cancel', null, {});
+  Future<void> resumeSubscription() => _send('POST', '/me/subscription/resume', null, {});
+  Future<Map<String, dynamic>> devices() async => Map<String, dynamic>.from(await _get('/me/devices') as Map);
+  Future<void> removeDevice(String id) => _send('DELETE', '/me/devices/$id');
+
+  /// Crée un paiement en attente ; le montant est celui de la base, pas du client.
+  Future<Map<String, dynamic>> checkout(String planCode) async =>
+      Map<String, dynamic>.from(await _send('POST', '/me/checkout', null, {'planCode': planCode}) as Map);
+  /// Paiement de TEST (mode simulé du backend uniquement).
+  Future<Map<String, dynamic>> simulatePayment(String paymentId, {required bool success}) async =>
+      Map<String, dynamic>.from(await _send('POST', '/me/payments/$paymentId/simulate', null, {'outcome': success ? 'success' : 'failure'}) as Map);
+  /// État du paiement tel que connu du backend : seule source de vérité de l'activation.
+  Future<Map<String, dynamic>> paymentStatus(String paymentId) async => Map<String, dynamic>.from(await _get('/me/payments/$paymentId') as Map);
 }

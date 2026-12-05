@@ -65,11 +65,25 @@ export const RESOURCES: Record<string, ResourceConfig> = {
     }).strict(),
   },
   plans: {
-    table: 'plans', read: 'admin', write: 'admin', orderBy: 'price_cents',
-    create: z.object({ code: z.string().regex(/^[a-z0-9_]+$/).max(40), name: z.string().min(1).max(60), interval: planTier, price_cents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/).optional(), is_premium: z.boolean().optional() }).strict(),
+    table: 'plans', read: 'admin', write: 'admin', orderBy: 'sort_order',
+    create: z.object({
+      code: z.string().regex(/^[a-z0-9_]+$/).max(40), name: z.string().min(1).max(60), interval: planTier,
+      price_cents: z.number().int().min(0), currency: z.string().regex(/^[A-Z]{3}$/).optional(), is_premium: z.boolean().optional(),
+      duration_days: z.number().int().min(1).max(3660).nullish(), description: z.string().max(300).nullish(),
+      features: z.array(z.string().max(120)).max(12).optional(), is_active: z.boolean().optional(),
+      sort_order: z.number().int().optional(), max_devices: z.number().int().min(1).max(20).optional(),
+    }).strict(),
   },
   subscriptions: {
     table: 'subscriptions', read: 'admin', write: null, orderBy: 'started_at',
+    create: z.object({}).strict(),
+  },
+  payments: {
+    table: 'payments', read: 'admin', write: null, orderBy: 'created_at',
+    create: z.object({}).strict(),
+  },
+  devices: {
+    table: 'devices', read: 'admin', write: null, orderBy: 'last_seen_at',
     create: z.object({}).strict(),
   },
 };

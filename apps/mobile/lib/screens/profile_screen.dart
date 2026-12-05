@@ -2,11 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config.dart';
 import '../theme.dart';
+import '../services/api_client.dart';
 import 'login_screen.dart';
+import 'premium_screen.dart';
+import 'subscription_screen.dart';
 
 /// Compte : connexion / déconnexion. Les réglages (pays, qualité, alertes) viendront avec l'écran complet.
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  final ApiClient? api;
+  const ProfileScreen({super.key, this.api});
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
@@ -41,12 +45,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(email ?? 'Invité', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
               const SizedBox(height: 2),
-              Text(email == null ? 'Connectez-vous pour accéder aux flux autorisés' : 'Formule Gratuit',
+              Text(email == null ? 'Les scores sont accessibles sans compte' : 'Compte connecté',
                   style: const TextStyle(fontSize: 13, color: AppColors.muted)),
             ]),
           ),
         ]),
         const SizedBox(height: 24),
+        if (widget.api != null) ...[
+          FilledButton.icon(
+            icon: const Icon(Icons.workspace_premium),
+            label: const Text('Sportora Premium'),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api!))),
+          ),
+          if (_session != null)
+            ListTile(
+              leading: const Icon(Icons.receipt_long_outlined), title: const Text('Mon abonnement'), trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SubscriptionScreen(api: widget.api!))),
+            ),
+          const SizedBox(height: 8),
+        ],
         if (Config.authEnabled)
           _session != null
               ? OutlinedButton(onPressed: _toggle, child: const Text('Se déconnecter'))

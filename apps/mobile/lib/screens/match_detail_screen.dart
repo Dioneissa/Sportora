@@ -8,6 +8,7 @@ import '../theme.dart';
 import '../widgets/match_card.dart';
 import '../widgets/match_info_tabs.dart';
 import '../widgets/standings_view.dart';
+import 'premium_screen.dart';
 import 'login_screen.dart';
 import '../config.dart';
 
@@ -110,10 +111,9 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             if (snap.hasError) return _error(snap.error);
             final info = snap.data!;
             return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              if (info.sources.isNotEmpty)
-                SourcePlayer(sources: info.sources)
-              else
-                const _Notice('Aucun flux autorisé pour votre pays ou votre abonnement.'),
+              if (info.sources.isNotEmpty) SourcePlayer(sources: info.sources),
+              if (info.lockedCount > 0) _premiumGate(info, m),
+              if (info.sources.isEmpty && info.lockedCount == 0) _Notice(_unavailableText(info)),
               for (final url in info.officialLinks)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
@@ -127,6 +127,39 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
           },
         ),
       ]);
+
+  /// Messages précis : le flux n'est pas lisible pour une raison de droits, pas parce que « ça ne marche pas ».
+  String _unavailableText(StreamInfo i) => switch (i.reason) {
+        'territory' => "Ce match n'est pas disponible dans votre pays (restriction de droits de diffusion).",
+        'expired' => 'Les droits de diffusion de ce flux ont expiré ou ne sont pas encore ouverts.',
+        'no_license' => "Ce flux n'est pas encore validé (licence de diffusion manquante).",
+        'inactive' => 'Ce flux est temporairement désactivé.',
+        _ => "Aucun flux vidéo n'est proposé pour ce match. Les scores et statistiques restent disponibles.",
+      };
+
+  /// Flux réservé aux abonnés : présentation Premium, puis retour automatique au match après activation.
+  Widget _premiumGate(StreamInfo info, MatchItem m) => Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              const Icon(Icons.lock_outline, color: AppColors.accent),
+              const SizedBox(width: 10),
+              Expanded(child: Text(info.loggedIn ? 'Ce match est réservé aux abonnés Premium.' : 'Ce match est réservé aux abonnés Premium. Les scores restent accessibles sans compte.')),
+            ]),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Regarder'),
+              onPressed: () async {
+                final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
+                    builder: (_) => PremiumScreen(api: widget.api, reason: '${m.homeName} – ${m.awayName}')));
+                if (ok == true && mounted) setState(() => _streams = widget.api.streams(widget.match.id));
+              },
+            ),
+          ]),
+        ),
+      );
 
   Widget _error(Object? e) {
     final unauthorized = e is ApiException && e.unauthorized;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkAccess, selectSources, type StreamSource } from './rights.js';
+import { checkAccess, classify, selectSources, type StreamSource } from './rights.js';
 
 const now = new Date('2026-06-01T12:00:00Z');
 const make = (o: Partial<StreamSource> = {}, r: Partial<StreamSource['rights'][0]> = {}): StreamSource => ({
@@ -45,5 +45,27 @@ describe('selectSources', () => {
   });
   it('ne renvoie aucune source lisible hors territoire', () => {
     expect(selectSources([make()], 'US', 'free', now).playable).toEqual([]);
+  });
+});
+
+describe('classify (visiteur sans compte)', () => {
+  const free = make({ id: 'f' });
+  const prem = make({ id: 'p', requires_plan: 'monthly' });
+  it('visiteur : flux gratuit lisible, flux Premium verrouillé sans exposer d\'URL', () => {
+    const r = classify([free, prem], 'SN', 'free', now);
+    expect(r.playable.map((s) => s.id)).toEqual(['f']);
+    expect(r.locked).toEqual(['p']);
+    expect(r.reason).toBeNull();
+  });
+  it('abonné : les deux sont lisibles', () => {
+    const r = classify([free, prem], 'SN', 'yearly', now);
+    expect(r.playable.map((s) => s.id).sort()).toEqual(['f', 'p']);
+    expect(r.locked).toEqual([]);
+  });
+  it('hors territoire : pas « Premium » mais un motif territorial (jamais de contournement par l\'abonnement)', () => {
+    const r = classify([prem], 'US', 'yearly', now);
+    expect(r.playable).toEqual([]);
+    expect(r.locked).toEqual([]);
+    expect(r.reason).toBe('territory');
   });
 });

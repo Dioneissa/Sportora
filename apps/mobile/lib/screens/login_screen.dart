@@ -3,7 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/countries.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  final bool initialSignUp;
+  const LoginScreen({super.key, this.initialSignUp = false});
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
@@ -11,7 +12,8 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _email = TextEditingController();
   final _password = TextEditingController();
-  bool _signUp = false, _busy = false;
+  late bool _signUp = widget.initialSignUp;
+  bool _busy = false;
   String _country = 'SN';
   String? _error;
 

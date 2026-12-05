@@ -14,6 +14,7 @@ function convert(f: Field, raw: string | boolean): unknown {
   if (f.type === 'number') return Number(s);
   if (f.type === 'datetime') return new Date(s).toISOString();
   if (f.type === 'list') return s.split(/[ ,;]+/).map((x) => x.toUpperCase()).filter(Boolean);
+  if (f.type === 'textlist') return s.split(';').map((x) => x.trim()).filter(Boolean);
   return s;
 }
 const show = (v: unknown) => (v === null || v === undefined ? '—' : Array.isArray(v) ? v.join(', ') : typeof v === 'boolean' ? (v ? 'oui' : 'non') : String(v));

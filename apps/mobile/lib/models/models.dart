@@ -70,13 +70,40 @@ class StreamSource {
 class StreamInfo {
   final List<StreamSource> sources;
   final List<String> officialLinks;
-  const StreamInfo({required this.sources, required this.officialLinks});
-  factory StreamInfo.fromJson(Map<String, dynamic> j) => StreamInfo(
-        sources: ((j['sources'] ?? []) as List)
-            .map((e) => StreamSource.fromJson(e as Map<String, dynamic>)).toList(),
-        officialLinks: ((j['officialLinks'] ?? []) as List)
-            .map((e) => (e as Map<String, dynamic>)['url'] as String).toList(),
+  /// Flux Premium non lisibles par ce visiteur (identifiants seulement : jamais d'URL).
+  final int lockedCount;
+  final bool loggedIn, premium;
+  /// Motif quand rien n'est lisible : territory | expired | no_license | inactive.
+  final String? reason;
+  const StreamInfo({required this.sources, required this.officialLinks, this.lockedCount = 0, this.loggedIn = false, this.premium = false, this.reason});
+  factory StreamInfo.fromJson(Map<String, dynamic> j) {
+    final access = (j['access'] is Map) ? Map<String, dynamic>.from(j['access'] as Map) : const <String, dynamic>{};
+    return StreamInfo(
+      sources: ((j['sources'] ?? []) as List).map((e) => StreamSource.fromJson(e as Map<String, dynamic>)).toList(),
+      officialLinks: ((j['officialLinks'] ?? []) as List).map((e) => (e as Map<String, dynamic>)['url'] as String).toList(),
+      lockedCount: ((j['locked'] ?? const []) as List).length,
+      loggedIn: access['loggedIn'] == true,
+      premium: access['premium'] == true,
+      reason: access['reason'] as String?,
+    );
+  }
+}
+
+/// Offre Premium (prix fixé par l'administration, jamais par le client).
+class PlanOffer {
+  final String code, name, interval, currency;
+  final int priceCents, durationDays, maxDevices;
+  final String? description;
+  final List<String> features;
+  const PlanOffer({required this.code, required this.name, required this.interval, required this.currency, required this.priceCents,
+      required this.durationDays, required this.maxDevices, this.description, this.features = const []});
+  factory PlanOffer.fromJson(Map<String, dynamic> j) => PlanOffer(
+        code: j['code'] as String, name: j['name'] as String, interval: j['interval'] as String, currency: (j['currency'] ?? 'XOF').toString().trim(),
+        priceCents: j['price_cents'] as int, durationDays: (j['duration_days'] ?? 30) as int, maxDevices: (j['max_devices'] ?? 2) as int,
+        description: j['description'] as String?, features: ((j['features'] ?? const []) as List).map((e) => '$e').toList(),
       );
+  /// Prix lisible. Le XOF n'a pas de centimes en pratique : price_cents est stocké tel que saisi par l'administration.
+  String get priceLabel => '${(priceCents / 100).toStringAsFixed(priceCents % 100 == 0 ? 0 : 2)} $currency';
 }
 
 /// Chaîne de sport gratuite diffusée par son éditeur (annuaire public, liste blanche côté serveur).

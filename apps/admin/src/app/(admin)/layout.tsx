@@ -14,6 +14,7 @@ function Shell({ children }: { children: ReactNode }) {
   const all: Link_[] = [
     { href: '/', label: 'Tableau de bord', min: 'editor' },
     { href: '/users', label: 'Utilisateurs', min: 'admin' },
+    { href: '/premium', label: 'Abonnés Premium', min: 'admin' },
     ...RESOURCE_VIEWS.map((r): Link_ => ({ href: `/r/${r.name}`, label: r.title, min: r.min })),
     { href: '/sync', label: 'Synchronisation', min: 'admin' },
     { href: '/audit', label: 'Journal d’audit', min: 'admin' },

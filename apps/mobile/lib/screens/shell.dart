@@ -23,7 +23,7 @@ class _AppShellState extends State<AppShell> {
       1 => ExploreScreen(api: widget.api),
       2 => ChannelsScreen(api: widget.api),
       3 => FavoritesScreen(api: widget.api),
-      4 => const ProfileScreen(),
+      4 => ProfileScreen(api: widget.api),
       _ => HomeScreen(api: widget.api),
     };
     return Scaffold(

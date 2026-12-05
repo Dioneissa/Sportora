@@ -10,3 +10,15 @@ export function unofficialDataAllowed(env: Record<string, string | undefined> = 
   if (v === 'off') return false;
   return env.NODE_ENV !== 'production';
 }
+
+/**
+ * Mode de paiement. `simulated` = paiement de TEST confirmé par le backend (aucun argent réel) ;
+ * `off` = aucun paiement possible. Par défaut : simulé en développement, coupé en production
+ * (un vrai fournisseur — Wave, Orange Money, carte — exige les identifiants marchands du propriétaire).
+ */
+export function paymentsMode(env: Record<string, string | undefined> = process.env): 'simulated' | 'off' {
+  const v = (env.PAYMENTS_MODE ?? '').toLowerCase();
+  if (v === 'simulated') return 'simulated';
+  if (v === 'off') return 'off';
+  return env.NODE_ENV === 'production' ? 'off' : 'simulated';
+}

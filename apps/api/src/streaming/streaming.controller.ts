@@ -1,34 +1,57 @@
-import { Controller, Get, InternalServerErrorException, Param, ParseUUIDPipe, Req } from '@nestjs/common';
+import { BadRequestException, Controller, Get, InternalServerErrorException, Param, ParseUUIDPipe, Req } from '@nestjs/common';
+import { Public } from '../auth/roles.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import type { AuthUser } from '../auth/auth.guard.js';
+import { DEVICE_KEY_RE, isEntitled } from '../premium/entitlement.js';
+import { PremiumService } from '../premium/premium.service.js';
 import { resolveCountry, type GeoMode } from "./geo.js";
-import { selectSources, type PlanTier, type StreamSource } from './rights.js';
+import { classify, type PlanTier, type StreamSource } from './rights.js';
+
+type R = { user?: AuthUser; headers: Record<string, string | string[] | undefined> };
 
 @Controller('matches/:id/streams')
 export class StreamingController {
-  constructor(private readonly db: SupabaseService) {}
+  constructor(private readonly db: SupabaseService, private readonly premium: PremiumService) {}
 
-  /** Renvoie uniquement les sources que l'utilisateur a le droit de lire (pays + abonnement). */
+  /**
+   * Accessible sans compte : un visiteur reçoit les flux gratuits et la liste (sans URL) des flux Premium.
+   * Les URL des flux Premium ne sont renvoyées qu'après vérification en base de l'abonnement, du territoire
+   * et de l'appareil. Aucune décision n'est prise côté client.
+   */
+  @Public()
   @Get()
-  async streams(@Param('id', ParseUUIDPipe) matchId: string, @Req() req: { user: AuthUser; headers: Record<string, string | string[] | undefined> }) {
+  async streams(@Param('id', ParseUUIDPipe) matchId: string, @Req() req: R) {
     const { data, error } = await this.db.admin
       .from('stream_sources')
       .select('id,protocol,url,priority,is_active,requires_plan,drm_scheme,rights:broadcast_rights(allowed_countries,blocked_countries,valid_from,valid_until,license_reference)')
       .eq('match_id', matchId);
     if (error) throw new InternalServerErrorException('Lecture des sources impossible');
 
-    const { data: sub } = await this.db.admin
-      .from('subscriptions').select('plans(interval)')
-      .eq('user_id', req.user.id).eq('status', 'active').limit(1).maybeSingle();
-    const tier = ((sub as { plans?: { interval?: PlanTier } } | null)?.plans?.interval ?? 'free') as PlanTier;
+    const sub = req.user ? await this.premium.activeSubscription(req.user.id) : null;
+    const entitled = isEntitled(sub);
+    // « requires_plan » ≠ free signifie Premium : tout abonnement actif et valide donne accès à tous les flux Premium.
+    const tier: PlanTier = entitled ? 'yearly' : 'free';
 
-    const mode: GeoMode = process.env.GEO_MODE === "profile" ? "profile" : "header";
-    const country = resolveCountry(req.headers, req.user.country, mode);
-    const { playable, external } = selectSources((data ?? []) as unknown as StreamSource[], country, tier);
+    const mode: GeoMode = process.env.GEO_MODE === 'profile' ? 'profile' : 'header';
+    const country = resolveCountry(req.headers, req.user?.country, mode);
+    const { playable, external, locked, reason } = classify((data ?? []) as unknown as StreamSource[], country, tier);
+
+    // Limite d'appareils : uniquement pour la lecture d'un flux Premium.
+    const needsDevice = playable.some((s) => s.requires_plan !== 'free');
+    if (needsDevice && req.user && sub) {
+      const raw = req.headers['x-device-id'];
+      const key = (Array.isArray(raw) ? raw[0] : raw) ?? '';
+      if (!DEVICE_KEY_RE.test(key)) throw new BadRequestException('Identifiant d\'appareil requis pour un flux Premium');
+      const plat = req.headers['x-device-platform'];
+      await this.premium.authorizeDevice(req.user.id, key, (Array.isArray(plat) ? plat[0] : plat)?.slice(0, 40) ?? null, sub.plans?.max_devices ?? 2);
+    }
+
     return {
-      // La première source est la sélection automatique ; les suivantes servent de repli.
       sources: playable.map((s) => ({ id: s.id, protocol: s.protocol, url: s.url, drm: s.drm_scheme ?? null })),
       officialLinks: external.map((s) => ({ id: s.id, url: s.url })),
+      // Flux Premium non lisibles par ce visiteur : identifiants seulement, jamais d'URL.
+      locked: locked.map((id) => ({ id })),
+      access: { loggedIn: !!req.user, premium: entitled, reason },
     };
   }
 }

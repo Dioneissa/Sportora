@@ -54,3 +54,21 @@ export function selectSources(
   const external = sources.filter((s) => s.protocol === 'external_link' && s.is_active);
   return { playable, external };
 }
+
+/**
+ * Sources réservées aux abonnés (autorisées sur le territoire mais refusées pour l'offre) et motif global
+ * quand rien n'est lisible. Ne renvoie jamais d'URL : seul le backend sait que la source existe.
+ */
+export function classify(sources: StreamSource[], country: string | null, tier: PlanTier, now = new Date()) {
+  const { playable, external } = selectSources(sources, country, tier, now);
+  const locked: string[] = [];
+  const reasons: Denial[] = [];
+  for (const s of sources.filter((x) => x.protocol !== 'external_link')) {
+    const r = checkAccess(s, country, tier, now);
+    if (r.ok) continue;
+    if (r.reason === 'plan') locked.push(s.id); else reasons.push(r.reason);
+  }
+  const order: Denial[] = ['territory', 'expired', 'no_license', 'inactive'];
+  const reason = playable.length > 0 || locked.length > 0 ? null : (order.find((o) => reasons.includes(o)) ?? null);
+  return { playable, external, locked, reason };
+}

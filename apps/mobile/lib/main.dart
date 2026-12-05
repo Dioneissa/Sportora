@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
+import 'device_id.dart';
 import 'screens/shell.dart';
 import 'services/api_client.dart';
 import 'theme.dart';
@@ -12,6 +13,7 @@ Future<void> main() async {
   }
   final api = ApiClient(
     baseUrl: Config.apiBase,
+    deviceId: await loadDeviceId(),
     token: () => Config.authEnabled ? Supabase.instance.client.auth.currentSession?.accessToken : null,
   );
   runApp(SportoraApp(api: api));
