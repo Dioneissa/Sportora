@@ -61,6 +61,8 @@ Seuls sont diffusés : les flux déclarés avec une référence de licence et de
 
 ## 7. Paiements
 
+**GOAL API** : `GOAL_API_KEY` (secret serveur uniquement) ; voir `docs/GOAL_API.md` (quota, live, licence à valider). Migration `0006_goal_api.sql`.
+
 **Non activés.** Aucune intégration de paiement réel (Wave, Orange Money, cartes) : elle exigera vos identifiants marchands et votre validation. Le parcours Premium complet existe en paiement de TEST (`PAYMENTS_MODE=simulated`, jamais par défaut en production) : voir `docs/PREMIUM.md`. Migration à appliquer : `0005_premium.sql`.
 
 ## 8. Déploiement type

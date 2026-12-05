@@ -1,0 +1,225 @@
+{
+ "path": "/fixtures/cmu74jmiwp3u0qu075meipde7",
+ "status": 200,
+ "data": {
+  "success": true,
+  "data": {
+   "id": "cmu74jmiwp3u0qu075meipde7",
+   "apiId": "812780",
+   "countryId": "44",
+   "countryName": "England",
+   "leagueId": "cmr77dvkr005nrx06lp7rvp49",
+   "leagueName": "Premier League",
+   "leagueYear": "2026/2027",
+   "matchDate": "2026-12-05",
+   "matchTime": "15:00",
+   "kickoffUtc": "2026-12-05T15:00:00.000Z",
+   "matchStatus": "FINISHED",
+   "matchLive": "1",
+   "matchMinute": "Finished",
+   "matchElapsed": null,
+   "matchExtra": null,
+   "matchPeriod": "FINISHED",
+   "clockUpdatedAt": "2026-12-05T17:12:01.348Z",
+   "homeTeamId": "cmr7hvawd3yvgrx06qjdxxr4v",
+   "homeTeamName": "Aston Villa",
+   "homeTeamScore": "3",
+   "homeTeamHalftimeScore": "0",
+   "homeTeamExtraScore": null,
+   "homeTeamPenaltyScore": null,
+   "homeTeamFtScore": "3",
+   "homeTeamSystem": "4-2-3-1",
+   "awayTeamId": "cmr7hvad43yp8rx06hrv9xvja",
+   "awayTeamName": "Crystal Palace",
+   "awayTeamScore": "3",
+   "awayTeamHalftimeScore": "3",
+   "awayTeamExtraScore": null,
+   "awayTeamPenaltyScore": null,
+   "awayTeamFtScore": "3",
+   "awayTeamSystem": "3-4-2-1",
+   "matchRound": "14",
+   "matchStadium": null,
+   "matchReferee": "Stuart Attwell, England",
+   "teamHomeBadge": "https://media.goal-api.com/badges/3088_aston-villa.jpg",
+   "teamAwayBadge": "https://media.goal-api.com/badges/3429_crystal-palace.jpg",
+   "leagueLogo": "https://media.goal-api.com/badges/logo_leagues/152_premier-league.png",
+   "countryLogo": "https://media.goal-api.com/badges/logo_country/44_england.png",
+   "fkStageKey": "6",
+   "stageName": "Current",
+   "videosCheckedAt": null,
+   "createdAt": "2026-09-18T15:39:37.443Z",
+   "updatedAt": "2026-12-05T17:12:01.348Z",
+   "league": {
+    "id": "cmr77dvkr005nrx06lp7rvp49",
+    "name": "Premier League",
+    "logo": "https://media.goal-api.com/badges/logo_leagues/152_premier-league.png",
+    "country": {
+     "id": "cmr49zl8m0000p407s25d2sn4",
+     "name": "England",
+     "logo": "https://media.goal-api.com/badges/logo_country/44_england.png"
+    }
+   },
+   "homeTeam": {
+    "id": "cmr7hvawd3yvgrx06qjdxxr4v",
+    "name": "Aston Villa",
+    "badge": "https://media.goal-api.com/badges/3088_aston-villa.jpg",
+    "country": "England"
+   },
+   "awayTeam": {
+    "id": "cmr7hvad43yp8rx06hrv9xvja",
+    "name": "Crystal Palace",
+    "badge": "https://media.goal-api.com/badges/3429_crystal-palace.jpg",
+    "country": "England"
+   },
+   "events": [
+    {
+     "id": "cmxao6w86m0g9oy06qanrtgdr",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "13",
+     "type": "GOAL",
+     "homeScorer": null,
+     "homeScorerId": null,
+     "homeAssist": null,
+     "homeAssistId": null,
+     "awayScorer": "J. Mateta",
+     "awayScorerId": "3423954383",
+     "awayAssist": "A. Disasi",
+     "awayAssistId": "1604523684",
+     "score": "0 - 1",
+     "info": null,
+     "scoreInfoTime": "1st Half",
+     "createdAt": "2026-12-05T17:12:01.447Z",
+     "updatedAt": "2026-12-05T17:12:01.447Z"
+    },
+    {
+     "id": "cmxao6w86m0gaoy064p3sjuew",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "35",
+     "type": "GOAL",
+     "homeScorer": null,
+     "homeScorerId": null,
+     "homeAssist": null,
+     "homeAssistId": null,
+     "awayScorer": "Y. Pino",
+     "awayScorerId": "3174729574",
+     "awayAssist": "D. Osorio",
+     "awayAssistId": "369601596",
+     "score": "0 - 2",
+     "info": null,
+     "scoreInfoTime": "1st Half",
+     "createdAt": "2026-12-05T17:12:01.447Z",
+     "updatedAt": "2026-12-05T17:12:01.447Z"
+    },
+    "__tronqué_6__"
+   ],
+   "cards": [
+    {
+     "id": "cmxao6wcjm0nwoy06t6eiooey",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "38",
+     "card": "yellow card",
+     "homeFault": null,
+     "homePlayerId": null,
+     "awayFault": "Y. Pino",
+     "awayPlayerId": "3174729574",
+     "info": null,
+     "scoreInfoTime": "1st Half",
+     "createdAt": "2026-12-05T17:12:01.448Z",
+     "updatedAt": "2026-12-05T17:12:01.448Z"
+    },
+    {
+     "id": "cmxao6wcjm0nxoy0618hl2700",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "52",
+     "card": "yellow card",
+     "homeFault": null,
+     "homePlayerId": null,
+     "awayFault": "J. Canvot",
+     "awayPlayerId": "423408039",
+     "info": null,
+     "scoreInfoTime": "2nd Half",
+     "createdAt": "2026-12-05T17:12:01.448Z",
+     "updatedAt": "2026-12-05T17:12:01.448Z"
+    },
+    "__tronqué_6__"
+   ],
+   "substitutions": [
+    {
+     "id": "cmxao6wcxm0pgoy06z9rykkwz",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "46",
+     "substitution": "J. Manzambi | Alysson",
+     "substitutionPlayerId": "2171000892 | 123424423",
+     "team": "home",
+     "createdAt": "2026-12-05T17:12:01.453Z",
+     "updatedAt": "2026-12-05T17:12:01.453Z"
+    },
+    {
+     "id": "cmxao6wcxm0phoy06gmoo1nw8",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "time": "46",
+     "substitution": "M. Cash | I. Mbaye",
+     "substitutionPlayerId": "925453012 | 3635297842",
+     "team": "home",
+     "createdAt": "2026-12-05T17:12:01.453Z",
+     "updatedAt": "2026-12-05T17:12:01.453Z"
+    },
+    "__tronqué_10__"
+   ],
+   "lineups": [
+    {
+     "id": "cmxant03dgs51oy06e79fibl1",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "playerId": null,
+     "playerKey": "2117781005",
+     "lineupPlayer": "Victor Lindelöf",
+     "lineupNumber": "3",
+     "lineupPosition": "3",
+     "team": "home",
+     "type": "starting_lineups",
+     "createdAt": "2026-12-05T17:01:12.654Z",
+     "updatedAt": "2026-12-05T17:01:12.654Z"
+    },
+    {
+     "id": "cmxant03dgs52oy06sam960hb",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "playerId": null,
+     "playerKey": "215174918",
+     "lineupPlayer": "John McGinn",
+     "lineupNumber": "7",
+     "lineupPosition": "8",
+     "team": "home",
+     "type": "starting_lineups",
+     "createdAt": "2026-12-05T17:01:12.654Z",
+     "updatedAt": "2026-12-05T17:01:12.654Z"
+    },
+    "__tronqué_40__"
+   ],
+   "statistics": [
+    {
+     "id": "cmxao6wcsm0o2oy06eq7196cd",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "type": "Corners",
+     "home": "12",
+     "away": "0",
+     "half": "full",
+     "createdAt": "2026-12-05T17:12:01.453Z",
+     "updatedAt": "2026-12-05T17:12:01.453Z"
+    },
+    {
+     "id": "cmxao6wcsm0o3oy06q8rrxdi3",
+     "fixtureId": "cmu74jmiwp3u0qu075meipde7",
+     "type": "Throw In",
+     "home": "21",
+     "away": "14",
+     "half": "full",
+     "createdAt": "2026-12-05T17:12:01.453Z",
+     "updatedAt": "2026-12-05T17:12:01.453Z"
+    },
+    "__tronqué_50__"
+   ],
+   "videos": []
+  },
+  "source": "cache"
+ }
+}

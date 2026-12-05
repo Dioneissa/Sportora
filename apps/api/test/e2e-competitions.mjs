@@ -10,9 +10,12 @@ check('liste des compétitions', comps.length > 5 && !!epl, `${comps.length}`);
 const [, st] = await get(`/competitions/${epl.id}/standings`);
 const rows = st.groups[0]?.rows ?? [];
 check('classement réel : 20 équipes, rang 1 = plus de points', rows.length === 20 && rows[0].points >= rows[1].points, `${rows[0]?.teamName} ${rows[0]?.points} pts, source ${st.source}`);
-const [, home] = await get(`/competitions/${epl.id}/standings?scope=home`);
-check('domicile : indiqué non fourni (jamais calculé à partir de données partielles)', home.scopeAvailable === false && home.groups.length === 0);
-check('buteurs : état indisponible explicite', (await get(`/competitions/${epl.id}/scorers`))[1].state === 'unavailable');
+// Un championnat suivi via GOAL fournit domicile/extérieur et buteurs ; un championnat ESPN seul doit dire « non fourni ».
+const laliga = comps.find((c) => c.name === 'Spanish LALIGA') ?? epl;
+const [, home] = await get(`/competitions/${laliga.id}/standings?scope=home`);
+check('domicile : indiqué non fourni si la source ne le fournit pas (jamais calculé à partir de données partielles)', home.source === 'goal' ? home.scopeAvailable === true : home.scopeAvailable === false && home.groups.length === 0, home.source);
+const sc = (await get(`/competitions/${laliga.id}/scorers`))[1];
+check('buteurs : indisponible explicite, ou fournis par la source officielle', sc.state === 'unavailable' || (sc.state === 'ok' && sc.source === 'goal'), sc.state);
 const [, teams] = await get(`/competitions/${epl.id}/teams`);
 check('équipes de la compétition', teams.length > 0, `${teams.length}`);
 
@@ -28,7 +31,7 @@ const fin = day.find((m) => m.status === 'finished' && m.competitions.sports.slu
 check('programme du jour', day.length > 0, `${day.length} matchs`);
 if (fin) {
   const [, d] = await get(`/matches/${fin.id}/details`);
-  check(`détails ${fin.home.name}–${fin.away.name}`, d.state === 'ok' && d.source === 'espn' && !!d.fetchedAt, d.state);
+  check(`détails ${fin.home.name}–${fin.away.name}`, d.state === 'ok' && ['espn', 'goal'].includes(d.source) && !!d.fetchedAt, d.state);
   check('couverture cohérente avec les données', d.data.coverage.stats === (d.data.teamStats.length > 0) && d.data.coverage.lineups === (d.data.lineups.length > 0));
   check('aucune statistique vide inventée', d.data.teamStats.every((r) => r.home !== null || r.away !== null));
   const [, d2] = await get(`/matches/${fin.id}/details`);

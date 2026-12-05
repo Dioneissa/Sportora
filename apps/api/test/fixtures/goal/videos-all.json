@@ -1,0 +1,141 @@
+{
+ "path": "/videos?limit=5",
+ "status": 200,
+ "data": {
+  "success": true,
+  "data": [
+   {
+    "id": "cmwly9u8rhuabod088t856vdd",
+    "apiId": "1794996007030",
+    "fixtureId": "cmrjl1bb20jnao807646zkr7a",
+    "title": "Highlights",
+    "titleFull": "Highlights",
+    "url": "https://www.youtube.com/embed/kJWJWIb-AlY",
+    "createdAt": "2026-11-18T10:00:00.599Z",
+    "updatedAt": "2026-11-18T10:00:00.590Z",
+    "fixture": {
+     "id": "cmrjl1bb20jnao807646zkr7a",
+     "homeTeamName": "Wellington Phoenix W",
+     "awayTeamName": "Sydney W",
+     "matchDate": "2026-11-15",
+     "matchTime": "01:00",
+     "kickoffUtc": "2026-11-15T01:00:00.000Z",
+     "homeTeamScore": "3",
+     "awayTeamScore": "1",
+     "league": {
+      "id": "cmr77dvgx000grx06q41bungf",
+      "name": "A-League Women",
+      "logo": "https://media.goal-api.com/badges/logo_leagues/501_a-league-women.png"
+     }
+    }
+   },
+   {
+    "id": "cmwhjnyqn74xhnt080uxc88rl",
+    "apiId": "1794729607210",
+    "fixtureId": "cmrjl1bb20jnao807646zkr7a",
+    "title": "Highlights",
+    "titleFull": "Highlights",
+    "url": "https://www.youtube.com/embed/kJWJWIb-AlY",
+    "createdAt": "2026-11-15T08:00:00.668Z",
+    "updatedAt": "2026-11-15T08:00:00.660Z",
+    "fixture": {
+     "id": "cmrjl1bb20jnao807646zkr7a",
+     "homeTeamName": "Wellington Phoenix W",
+     "awayTeamName": "Sydney W",
+     "matchDate": "2026-11-15",
+     "matchTime": "01:00",
+     "kickoffUtc": "2026-11-15T01:00:00.000Z",
+     "homeTeamScore": "3",
+     "awayTeamScore": "1",
+     "league": {
+      "id": "cmr77dvgx000grx06q41bungf",
+      "name": "A-League Women",
+      "logo": "https://media.goal-api.com/badges/logo_leagues/501_a-league-women.png"
+     }
+    }
+   },
+   {
+    "id": "cmrmxy9j95ctct007co2bxnrj",
+    "apiId": "1784172020068",
+    "fixtureId": "cmrji3frni3tco8071qcdlm6b",
+    "title": "Highlights",
+    "titleFull": "Highlights",
+    "url": "https://www.g-video.tv/6048579.mp4",
+    "createdAt": "2026-07-16T03:20:15.041Z",
+    "updatedAt": "2026-07-16T03:20:15.033Z",
+    "fixture": {
+     "id": "cmrji3frni3tco8071qcdlm6b",
+     "homeTeamName": "Arsenal",
+     "awayTeamName": "PSG",
+     "matchDate": "2025-04-29",
+     "matchTime": "19:00",
+     "kickoffUtc": "2025-04-29T19:00:00.000Z",
+     "homeTeamScore": "0",
+     "awayTeamScore": "1",
+     "league": {
+      "id": "cmr77dw3900f5rx06j05wgzv4",
+      "name": "UEFA Champions League",
+      "logo": "https://media.goal-api.com/badges/logo_leagues/3_uefa-champions-league.png"
+     }
+    }
+   },
+   {
+    "id": "cmrmxy7x95ctat0074v29b67j",
+    "apiId": "1784172021890",
+    "fixtureId": "cmrji3dgshx97o807sfnpehsv",
+    "title": "Highlights",
+    "titleFull": "Highlights",
+    "url": "https://www.g-video.tv/6045986.mp4",
+    "createdAt": "2026-07-16T03:20:12.957Z",
+    "updatedAt": "2026-07-16T03:20:12.955Z",
+    "fixture": {
+     "id": "cmrji3dgshx97o807sfnpehsv",
+     "homeTeamName": "Oldham Athletic",
+     "awayTeamName": "Scunthorpe United",
+     "matchDate": "2012-03-06",
+     "matchTime": "19:45",
+     "kickoffUtc": "2012-03-06T19:45:00.000Z",
+     "homeTeamScore": "1",
+     "awayTeamScore": "2",
+     "league": {
+      "id": "cmr77dvkr005lrx061tywzotk",
+      "name": "League One",
+      "logo": "https://media.goal-api.com/badges/logo_leagues/154_league-one.png"
+     }
+    }
+   },
+   {
+    "id": "cmrmxy7sl5ct8t00767k11t52",
+    "apiId": "1784172014163",
+    "fixtureId": "cmrji3dfdhx85o807ceqr2s70",
+    "title": "Highlights",
+    "titleFull": "Highlights",
+    "url": "https://www.g-video.tv/6062818.mp4",
+    "createdAt": "2026-07-16T03:20:12.789Z",
+    "updatedAt": "2026-07-16T03:20:12.787Z",
+    "fixture": {
+     "id": "cmrji3dfdhx85o807ceqr2s70",
+     "homeTeamName": "Leeds United",
+     "awayTeamName": "Bristol City",
+     "matchDate": "2025-04-28",
+     "matchTime": "19:00",
+     "kickoffUtc": "2025-04-28T19:00:00.000Z",
+     "homeTeamScore": "4",
+     "awayTeamScore": "0",
+     "league": {
+      "id": "cmr77dvkr005hrx068xaahpuh",
+      "name": "Championship",
+      "logo": "https://media.goal-api.com/badges/logo_leagues/153_championship.png"
+     }
+    }
+   }
+  ],
+  "pagination": {
+   "total": 13416,
+   "limit": 5,
+   "offset": 0,
+   "hasMore": true
+  },
+  "source": "database"
+ }
+}

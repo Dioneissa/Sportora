@@ -61,11 +61,13 @@ export class CompetitionsController {
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  /** Meilleurs buteurs/passeurs : aucune source configurée ne les fournit pour l'instant → état « unavailable ». */
+  /** Meilleurs buteurs/passeurs (source officielle GOAL, lue en base). Sans source : état « unavailable ». */
   @Public()
   @Get('competitions/:id/scorers')
-  scorers(@Param('id', new ParseUUIDPipe()) _id: string) {
-    return { state: 'unavailable', source: null, fetchedAt: null, data: null, reason: 'Aucune source configurée ne fournit les buteurs et passeurs (clé Football-Data.org / API-Football requise).' };
+  async scorers(@Param('id', new ParseUUIDPipe()) id: string) {
+    const env = await this.data.scorers(id);
+    if (!env) throw new NotFoundException('Compétition introuvable');
+    return env.data ? { ...env, data: env.data.scorers } : { ...env, reason: 'Buteurs et passeurs non disponibles pour cette compétition.' };
   }
 
   @Public()

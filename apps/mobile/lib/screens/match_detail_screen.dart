@@ -5,6 +5,7 @@ import 'package:video_player/video_player.dart';
 import '../models/models.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import '../widgets/data_states.dart';
 import '../widgets/match_card.dart';
 import '../widgets/match_info_tabs.dart';
 import '../widgets/standings_view.dart';
@@ -48,6 +49,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
       ('Stats', _tab(statsTab)),
       ('Compos', _tab(lineupsTab)),
       ('Face-à-face', _tab(h2hTab)),
+      ('Vidéos', _VideosTab(api: widget.api, matchId: m.id)),
       if (cid != null) ('Classement', StandingsView(api: widget.api, competitionId: cid, highlight: {m.homeName, m.awayName})),
     ];
     return DefaultTabController(
@@ -181,6 +183,35 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             child: const Text('Réessayer')),
     ]);
   }
+}
+
+/// Résumés vidéo : liens vers l'hébergeur d'origine (jamais un direct, jamais re-diffusés par Sportora).
+class _VideosTab extends StatelessWidget {
+  final ApiClient api;
+  final String matchId;
+  const _VideosTab({required this.api, required this.matchId});
+  @override
+  Widget build(BuildContext context) => EnvelopeView(
+        load: () => api.matchVideos(matchId),
+        unavailableText: '',
+        builder: (context, env) {
+          final list = (env['data'] as List?)?.cast<Map>() ?? const <Map>[];
+          if (list.isEmpty) return Unavailable('${env['reason'] ?? 'Non disponible'}');
+          return ListView(padding: const EdgeInsets.all(16), children: [
+            for (final v in list)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.smart_display_outlined, color: AppColors.accent),
+                  title: Text('${v['title']}'),
+                  subtitle: Text('Résumé · ${v['host'] ?? 'lien externe'} (ce n\'est pas un direct)'),
+                  trailing: const Icon(Icons.open_in_new),
+                  onTap: () => launchUrl(Uri.parse('${v['url']}'), mode: LaunchMode.externalApplication),
+                ),
+              ),
+            SourceFooter(source: env['source'] as String?),
+          ]);
+        },
+      );
 }
 
 class _Notice extends StatelessWidget {

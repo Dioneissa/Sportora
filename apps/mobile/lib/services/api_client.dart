@@ -106,6 +106,16 @@ class ApiClient {
   Future<Map<String, dynamic>> scorers(String competitionId) async =>
       Map<String, dynamic>.from(await _get('/competitions/$competitionId/scorers') as Map);
 
+  Future<Map<String, dynamic>> squad(String teamId) async =>
+      Map<String, dynamic>.from(await _get('/teams/$teamId/squad') as Map);
+
+  Future<Map<String, dynamic>> player(String playerId) async =>
+      Map<String, dynamic>.from(await _get('/players/$playerId') as Map);
+
+  /// Résumés vidéo d'un match (liens externes ; jamais un direct).
+  Future<Map<String, dynamic>> matchVideos(String matchId) async =>
+      Map<String, dynamic>.from(await _get('/matches/$matchId/videos') as Map);
+
   /// Matchs d'un jour calendaire local ([date] = AAAA-MM-JJ) ; [tz] = décalage UTC de l'appareil.
   Future<List<MatchItem>> schedule(DateTime date) async {
     final off = date.timeZoneOffset;

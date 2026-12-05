@@ -4,6 +4,7 @@ import '../theme.dart';
 import '../widgets/data_states.dart';
 import '../widgets/standings_view.dart';
 import 'matches_list_screen.dart';
+import 'team_screen.dart';
 
 /// Page d'un championnat : matchs, classement, équipes, buteurs.
 class CompetitionScreen extends StatelessWidget {
@@ -48,8 +49,9 @@ class _Teams extends StatelessWidget {
               ListTile(
                 leading: Crest(name: '${t['name']}', logoUrl: t['logo_url'] as String?, size: 32),
                 title: Text('${t['name']}'),
+                trailing: const Icon(Icons.chevron_right, color: AppColors.muted),
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => MatchesListScreen(api: api, title: '${t['name']}', team: t['id'] as String))),
+                    builder: (_) => TeamScreen(api: api, teamId: t['id'] as String, name: '${t['name']}', logoUrl: t['logo_url'] as String?))),
               ),
             const SourceFooter(source: 'matchs synchronisés'),
           ]);
@@ -66,16 +68,33 @@ class _Scorers extends StatelessWidget {
         load: () => api.scorers(competitionId),
         unavailableText: '',
         builder: (context, env) {
-          final d = env['data'] as Map?;
-          final list = (d?['scorers'] as List?)?.cast<Map>() ?? const [];
+          final raw = env['data'];
+          final list = (raw is List ? raw : (raw as Map?)?['scorers'] as List?)?.cast<Map>() ?? const <Map>[];
           if (list.isEmpty) return Unavailable('${env['reason'] ?? 'Meilleurs buteurs et passeurs non disponibles.'}');
+          String n(Object? v) => v == null ? '—' : '$v';
           return ListView(children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(children: [
+                SizedBox(width: 36), Expanded(child: Text('Joueur', style: TextStyle(color: AppColors.muted, fontSize: 12))),
+                SizedBox(width: 44, child: Text('Buts', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted, fontSize: 12))),
+                SizedBox(width: 44, child: Text('Passes', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted, fontSize: 12))),
+                SizedBox(width: 44, child: Text('Pen.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted, fontSize: 12))),
+              ]),
+            ),
             for (final r in list)
-              ListTile(
-                leading: Text('${r['rank']}', style: display(20)),
-                title: Text('${r['player']}'),
-                subtitle: Text('${r['team']}'),
-                trailing: Text('${r['goals']} but(s)${r['assists'] != null ? ' · ${r['assists']} passe(s)' : ''}'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                child: Row(children: [
+                  SizedBox(width: 36, child: Text('${r['rank']}', style: display(18))),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${r['player']}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text('${r['team']}', style: const TextStyle(color: AppColors.muted, fontSize: 12)),
+                  ])),
+                  SizedBox(width: 44, child: Text(n(r['goals']), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w700))),
+                  SizedBox(width: 44, child: Text(n(r['assists']), textAlign: TextAlign.center)),
+                  SizedBox(width: 44, child: Text(n(r['penalties']), textAlign: TextAlign.center)),
+                ]),
               ),
             SourceFooter(source: env['source'] as String?, fetchedAt: env['fetchedAt'] as String?),
           ]);

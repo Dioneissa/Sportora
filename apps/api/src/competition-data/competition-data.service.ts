@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { EspnDetailProvider } from './espn-detail.provider.js';
-import type { DetailProvider, MatchDetails, MatchRef, StandingsResult } from './types.js';
+import { GoalDetailProvider } from '../goal/goal-detail.provider.js';
+import type { DetailProvider, MatchDetails, MatchRef, ScorersResult, StandingsResult } from './types.js';
 
 export interface Envelope<T> {
   data: T | null;
@@ -22,8 +23,8 @@ export class CompetitionDataService {
   private readonly inflight = new Map<string, Promise<unknown>>();
   private readonly mem = new Map<string, { at: number; value: unknown }>();
 
-  constructor(private readonly db: SupabaseService, espn: EspnDetailProvider) {
-    this.providers = [espn].sort((a, b) => a.priority - b.priority);
+  constructor(private readonly db: SupabaseService, espn: EspnDetailProvider, goal: GoalDetailProvider) {
+    this.providers = [goal, espn].sort((a, b) => a.priority - b.priority);
   }
 
   private single<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -113,5 +114,20 @@ export class CompetitionDataService {
       if (old) return { ...old, state: 'error' as const, stale: true };
       return { data: null, state: lastErr ? 'error' as const : 'unavailable' as const, source: null, fetchedAt: null };
     });
+  }
+
+  // ---------- buteurs ----------
+  async scorers(competitionId: string): Promise<Envelope<ScorersResult> | null> {
+    const { data: c, error } = await this.db.admin.from('competitions').select('id,name,external_ids').eq('id', competitionId).maybeSingle();
+    if (error || !c) return null;
+    let lastErr = false;
+    for (const p of this.active()) {
+      if (!p.scorers) continue;
+      try {
+        const r = await p.scorers({ id: c.id, name: c.name, externalIds: (c.external_ids ?? {}) as Record<string, string> });
+        if (r) return { data: r, state: 'ok', source: r.source, fetchedAt: new Date().toISOString() };
+      } catch (e) { lastErr = true; this.log.warn(`${p.code} buteurs ${c.name}: ${(e as Error).message}`); }
+    }
+    return { data: null, state: lastErr ? 'error' : 'unavailable', source: null, fetchedAt: null };
   }
 }

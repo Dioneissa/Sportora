@@ -1,0 +1,62 @@
+{
+ "path": "/leagues/cmr77dxbv00u6rx06gbg9vleb/teams?limit=3",
+ "status": 200,
+ "data": {
+  "success": true,
+  "leagueId": "cmr77dxbv00u6rx06gbg9vleb",
+  "data": [
+   {
+    "id": "cmr7bedl10ukkrx066e22owpg",
+    "apiId": "8558",
+    "name": "Jaraaf",
+    "country": "Senegal",
+    "founded": "1969",
+    "badge": "https://media.goal-api.com/badges/8558_jaraaf.jpg",
+    "isActive": true,
+    "createdAt": "2026-07-05T04:52:21.941Z",
+    "updatedAt": "2026-11-29T04:02:02.648Z",
+    "rosterSyncedAt": "2026-11-22T04:07:35.516Z",
+    "venueName": "Stade Demba Diop",
+    "venueAddress": "Boulevard Président Habib Bourguiba, Sicap-Liberté",
+    "venueCity": "Dakar",
+    "venueCapacity": "15000",
+    "venueSurface": "artificial turf",
+    "_count": {
+     "players": 25,
+     "homeFixtures": 53,
+     "awayFixtures": 52
+    }
+   },
+   {
+    "id": "cmrjf1u369hq8t507qrvon5em",
+    "apiId": "8136",
+    "name": "Teungueth",
+    "country": "Senegal",
+    "founded": null,
+    "badge": "https://media.goal-api.com/badges/8136_teungueth.jpg",
+    "isActive": true,
+    "createdAt": "2026-07-13T16:07:50.401Z",
+    "updatedAt": "2026-11-29T04:10:50.731Z",
+    "rosterSyncedAt": "2026-11-29T04:02:06.452Z",
+    "venueName": "Stade Amadou Barry",
+    "venueAddress": null,
+    "venueCity": "Guédiawaye",
+    "venueCapacity": "5000",
+    "venueSurface": "grass",
+    "_count": {
+     "players": 21,
+     "homeFixtures": 55,
+     "awayFixtures": 57
+    }
+   },
+   "__tronqué_3__"
+  ],
+  "pagination": {
+   "total": 31,
+   "limit": 3,
+   "offset": 0,
+   "hasMore": true
+  },
+  "source": "database"
+ }
+}

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { unofficialDataAllowed } from '../config/flags.js';
+import { goalOwnedEspnKeys } from '../goal/owned.js';
 import type { MatchStatus, NormalizedMatch, SportsDataProvider } from './types.js';
 
 /**
@@ -157,7 +158,9 @@ export class EspnProvider implements SportsDataProvider {
           ok++;
           if (!(j.events ?? []).length) this.emptyUntil.set(`${ymd}|${lg.path}`, Date.now() + 20 * 60_000);
           const name = String(j.leagues?.[0]?.name ?? lg.path);
-          for (const ev of j.events ?? []) out.push(...normalizeEspn(ev, lg, name, lg.path.replace('/', '-'), sportSlug));
+          const key = lg.path.replace('/', '-');
+          if (goalOwnedEspnKeys.has(key)) continue; // championnat suivi via GOAL (source officielle) : pas de doublon
+          for (const ev of j.events ?? []) out.push(...normalizeEspn(ev, lg, name, key, sportSlug));
         } catch (e) { lastErr = `${lg.path}: ${(e as Error).message}`; }
       }
     }));

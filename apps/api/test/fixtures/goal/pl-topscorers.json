@@ -1,0 +1,66 @@
+{
+ "path": "/leagues/cmr77dvkr005nrx06lp7rvp49/top-scorers?limit=3",
+ "status": 200,
+ "data": {
+  "success": true,
+  "leagueId": "cmr77dvkr005nrx06lp7rvp49",
+  "data": [
+   {
+    "id": "cmxad62cqru1coy069ir4g2rf",
+    "leagueId": "cmr77dvkr005nrx06lp7rvp49",
+    "season": null,
+    "playerPlace": "2",
+    "playerName": "Alexander Isak",
+    "playerKey": "1441588517",
+    "playerId": null,
+    "teamName": "Liverpool",
+    "teamKey": "84",
+    "goals": "7",
+    "assists": "0",
+    "penaltyGoals": "0",
+    "createdAt": "2026-12-05T12:03:26.953Z",
+    "updatedAt": "2026-12-05T12:03:26.953Z"
+   },
+   {
+    "id": "cmxad62cqru1hoy0693t4p8rx",
+    "leagueId": "cmr77dvkr005nrx06lp7rvp49",
+    "season": null,
+    "playerPlace": "7",
+    "playerName": "Evanilson",
+    "playerKey": "37033346",
+    "playerId": null,
+    "teamName": "AFC Bournemouth",
+    "teamKey": "3071",
+    "goals": "6",
+    "assists": "5",
+    "penaltyGoals": "0",
+    "createdAt": "2026-12-05T12:03:26.953Z",
+    "updatedAt": "2026-12-05T12:03:26.953Z"
+   },
+   {
+    "id": "cmxad62cqru1eoy06ffyve49l",
+    "leagueId": "cmr77dvkr005nrx06lp7rvp49",
+    "season": null,
+    "playerPlace": "4",
+    "playerName": "Oliver McBurnie",
+    "playerKey": "1038747588",
+    "playerId": null,
+    "teamName": "Hull C.",
+    "teamKey": "3119",
+    "goals": "6",
+    "assists": "3",
+    "penaltyGoals": "2",
+    "createdAt": "2026-12-05T12:03:26.953Z",
+    "updatedAt": "2026-12-05T12:03:26.953Z"
+   }
+  ],
+  "metadata": {
+   "totalScorers": 3,
+   "topGoals": 7,
+   "totalGoals": 19,
+   "lastUpdated": "2026-12-05T12:03:26.953Z"
+  },
+  "count": 3,
+  "source": "database"
+ }
+}
