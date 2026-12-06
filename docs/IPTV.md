@@ -66,7 +66,8 @@ Non testables ici : essai réel chez un panel, lecture d'une vraie chaîne, iOS,
 | | Statut |
 |---|---|
 | Packages (`id,name,credits,duration,duration_in,connections`), modèles (`id,title`), infos revendeur (`credits,reseller_dns`), refus « not enough credits » | **Vérifié** (réponses réelles) |
-| Réponse de création réussie (`username,password,url`), réponse `user/info`, playlist, URL des flux | **Non vérifié** : documentation seule |
+| Création réussie (package 109, 1 crédit, 5/12/2026) : `status,message,note,country,user_id,username,password,dns,port,url`. `user/info` : `status,username,password,mode(Active),exp_date("AAAA-MM-JJ hh:mm:ss"),is_trial,active_cons,created_at,max_connections,note,dns,port`. Crédits 56 → 55 | **Vérifié** (réponses réelles ; ligne de test `sportora-test`, expire le 2027-01-05) |
+| Playlist, URL des flux, lecture d'une chaîne | **Non vérifié** (à tester avec la ligne de test) |
 | Désactivation d'un compte, liste de chaînes par API, idempotence, HTTPS | **Absents** (HTTPS : ECONNRESET constaté ; clé API en clair sur HTTP → refusé en production sans `allowInsecureHttp`) |
 
 - **Essai** : package 101 `EAGLE_24HOURS` (24 h, 1 connexion). La durée est celle du package : pour ce panel, l'admin **choisit un package**, pas un nombre de minutes. Bouquets = **modèles** (1028 LITE, 1029 ARABIC, 1030 FRENCH). Offres Premium : packages 109/110/111/10/112.
@@ -79,3 +80,20 @@ Non testables ici : essai réel chez un panel, lecture d'une vraie chaîne, iOS,
 
 ## 9. Informations nécessaires pour continuer
 Nom et **documentation officielle** de l'API du panel (création d'essai, statut, prolongation, désactivation, listes bouquets/chaînes, format des URL de lecture), mode d'authentification, clé de test **dans `.env` (jamais dans le chat)**, IP à autoriser, nombre de connexions par compte, et **preuve des droits de diffusion** par chaîne/pays (sans licence, `checkAccess` refuse la chaîne).
+
+## 10. Relais de lecture et droits par chaîne (implémenté, inactif sans licence)
+Code : `src/iptv/relay.ts`, `iptv-relay.service.ts`, `iptv.controller.ts`, `iptv-admin.controller.ts`, migration `0007_iptv_relay.sql` (**fichier écrit, non appliquée** : à exécuter dans l'éditeur SQL Supabase). 18 tests (`relay.spec.ts`).
+
+**Principe** : au clic sur un match, `GET /v1/matches/:id/streams` ajoute les chaînes IPTV **liées à ce match par l'admin** à la liste des flux, évaluées par le **même moteur de droits** (`checkAccess`) que les autres flux : licence (référence non vide), pays, dates, chaîne active, Premium. Le lecteur reçoit une URL Sportora à jeton (`/v1/iptv/play/<jeton>/index.m3u8`, HMAC, 2 h par défaut) ; l'adresse du panel et les identifiants ne sortent jamais (playlists réécrites, adresses amont chiffrées AES-GCM et liées à la session).
+- **Sans licence enregistrée pour la chaîne : rien n'est proposé ni relayé** (testé : aucune requête n'atteint le panel). Les droits sont **revérifiés** à chaque lecture de playlist (cache 30 s) : retirer une licence coupe la lecture.
+- **Inactif par défaut** : il faut `IPTV_ENABLED=on`, `IPTV_SECRET_KEY` (32 octets base64), `IPTV_LINE_DNS`, `IPTV_LINE_PORT`, `IPTV_LINE_USERNAME`, `IPTV_LINE_PASSWORD` (variables serveur uniquement).
+- **Administration** (`/v1/admin/iptv/…`, rôle admin) : parcourir les catégories/chaînes du panel (lecture seule), créer une chaîne (créée **sans droit** donc non lisible), ajouter/retirer un droit (référence de licence obligatoire, pays, dates), activer/désactiver, lier/délier un match.
+- Protection SSRF : adresses internes refusées, redirections contrôlées une à une.
+
+**Limites connues (honnêtes)**
+- **Une seule ligne partagée** (1 connexion) : un seul spectateur à la fois. Le modèle « une ligne par utilisateur » (essais, comptes) n'est pas câblé.
+- **Jamais testé sur une vraie chaîne** : le relais est vérifié contre un faux panel local ; le format réel des playlists du panel reste à confirmer sur une chaîne dont la licence est enregistrée.
+- L'IP de sortie doit être autorisée par le panel si l'API de gestion est utilisée ; **un hébergeur à IP partagée (Render) n'est pas adapté**.
+- Le jeton dure 2 h : la fin d'un Premium n'interrompt pas un flux déjà ouvert avant l'expiration du jeton.
+- L'écran Flutter existant lit déjà ces sources (lecteur HLS) : aucun changement d'interface n'a été nécessaire ; pas de sélecteur de chaîne si plusieurs sont liées (la première, par priorité, est lue).
+- Aucune écriture admin n'est journalisée dans `audit_logs` pour l'instant.

@@ -1,0 +1,74 @@
+import { createHmac } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
+import net from 'node:net';
+import { Secret } from './adapter.js';
+import { SecretBox } from './secret-box.js';
+
+/** Ligne du panel utilisée par le relais. Lue UNIQUEMENT dans l'environnement du serveur : jamais en base, jamais renvoyée. */
+export interface LineConfig { host: string; port: number; username: Secret; password: Secret }
+export interface RelayConfig { line: LineConfig; box: SecretBox; hmacSecret: string; ttlSeconds: number }
+
+/** Renvoie null (module inactif) si la configuration est absente ou incomplète : aucun flux n'est alors proposé. */
+export function relayConfigFromEnv(env: Record<string, string | undefined> = process.env): RelayConfig | null {
+  if (env.IPTV_ENABLED !== 'on') return null;
+  const { IPTV_SECRET_KEY: key, IPTV_LINE_DNS: host, IPTV_LINE_USERNAME: u, IPTV_LINE_PASSWORD: p } = env;
+  if (!key || !host || !u || !p) return null;
+  if (!/^[a-z0-9.-]+$/i.test(host)) return null;
+  const port = Number(env.IPTV_LINE_PORT ?? '80');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const box = new SecretBox(key); // lève si la clé n'a pas 32 octets
+  const hmacSecret = createHmac('sha256', Buffer.from(key, 'base64')).update('sportora-iptv-playback-v1').digest('base64');
+  const ttl = Number(env.IPTV_PLAYBACK_TTL_SECONDS ?? '7200');
+  return { line: { host, port, username: new Secret(u), password: new Secret(p) }, box, hmacSecret, ttlSeconds: Number.isFinite(ttl) && ttl >= 60 ? ttl : 7200 };
+}
+
+/** URL de flux d'une chaîne chez le panel (format Xtream standard, vérifié sur la ligne de test pour les catégories). */
+export function liveUrl(line: LineConfig, externalId: string): string {
+  if (!/^\d{1,12}$/.test(externalId)) throw new Error('identifiant de flux invalide');
+  return `http://${line.host}:${line.port}/live/${encodeURIComponent(line.username.reveal())}/${encodeURIComponent(line.password.reveal())}/${externalId}.m3u8`;
+}
+
+// ───────── Garde contre les adresses internes (SSRF) : le contenu du panel est une entrée non fiable.
+export function isPrivateIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number) as [number, number];
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+  }
+  if (net.isIPv6(ip)) {
+    const l = ip.toLowerCase();
+    if (l === '::1' || l === '::') return true;
+    const m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(l);
+    if (m) return isPrivateIp(m[1]!);
+    return /^f[cd]/.test(l) || /^fe[89ab]/.test(l);
+  }
+  return true;
+}
+
+export async function assertPublicHttpUrl(raw: string, allowPrivate = false): Promise<URL> {
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error('URL amont invalide'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('protocole amont refusé');
+  if (u.username || u.password) throw new Error('URL amont avec identifiants refusée');
+  if (allowPrivate) return u;
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const addrs = net.isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
+  if (addrs.length === 0 || addrs.some((a) => isPrivateIp(a.address))) throw new Error('adresse amont interne refusée');
+  return u;
+}
+
+// ───────── Playlists HLS
+export function looksLikePlaylist(contentType: string | null, url: string, head: string): boolean {
+  if (head.trimStart().startsWith('#EXTM3U')) return true;
+  return /mpegurl/i.test(contentType ?? '') || /\.m3u8?(\?|$)/i.test(url);
+}
+
+/** Réécrit toutes les URI (lignes de média et attributs URI="…") : le lecteur ne voit jamais une adresse du panel. */
+export function rewritePlaylist(text: string, base: string, wrap: (absoluteUrl: string) => string): string {
+  const abs = (u: string) => new URL(u, base).href;
+  return text.split(/\r?\n/).map((line) => {
+    const t = line.trim();
+    if (t === '') return line;
+    if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_m, u: string) => `URI="${wrap(abs(u))}"`);
+    return wrap(abs(t));
+  }).join('\n');
+}

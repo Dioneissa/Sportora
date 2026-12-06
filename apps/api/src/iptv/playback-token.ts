@@ -4,7 +4,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
  * Jeton de lecture à courte durée, signé (HMAC-SHA256). Le lecteur Flutter ne reçoit qu'une URL Sportora contenant ce jeton :
  * l'URL réelle du panel (et ses identifiants) ne sort jamais du serveur. Le jeton lie utilisateur + chaîne + session et expire vite.
  */
-export interface PlaybackClaims { sub: string; ch: string; sid: string; exp: number /* secondes epoch */ }
+export interface PlaybackClaims { sub: string; ch: string; sid: string; exp: number /* secondes epoch */; cc?: string | null /* pays au moment de l'émission, pour revérifier les droits */ }
 
 const b64 = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 
