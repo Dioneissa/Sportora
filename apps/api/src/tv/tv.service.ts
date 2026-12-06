@@ -8,7 +8,13 @@ import { CHANNEL_SELECT, IptvRelayService, type ChannelFull } from '../iptv/iptv
 import { redact } from '../iptv/redact.js';
 
 /** Qui regarde : pays (en-tête du proxy), niveau d'abonnement réel. Jamais décidé par le client. */
-export interface Viewer { userId: string | null; country: string | null; tier: PlanTier; subMaxDevices?: number | null; hasSub?: boolean }
+export interface Viewer {
+  userId: string | null; country: string | null; tier: PlanTier; subMaxDevices?: number | null; hasSub?: boolean;
+  /** Compte suspendu : plus aucune lecture. */
+  suspended?: boolean;
+  /** Chaînes payantes comprises dans l'offre du client ; null/absent = toutes. */
+  channelIds?: string[] | null;
+}
 
 export interface CatalogItem {
   id: string; kind: 'iptv' | 'free'; name: string; logoUrl: string | null; country: string | null; languages: string[];
@@ -41,6 +47,12 @@ const visibleIn = (s: Sched, country: string | null) => s.countries.length === 0
 @Injectable()
 export class TvService {
   constructor(private readonly db: SupabaseService, private readonly relay: IptvRelayService, private readonly premium: PremiumService) {}
+
+  /** Niveau effectif pour UNE chaîne : l'abonnement n'ouvre que les chaînes comprises dans l'offre. */
+  private tierFor(v: Viewer, channelId: string): PlanTier {
+    if (v.tier === 'free') return 'free';
+    return !v.channelIds || v.channelIds.includes(channelId) ? v.tier : 'free';
+  }
 
   // ───────────────── lecture
   private async iptvChannels(ids?: string[]): Promise<ChannelFull[]> {
@@ -84,7 +96,7 @@ export class TvService {
     const liveIds = new Set(scheds.filter((s) => visibleIn(s, v.country) && scheduleState(s, now) === 'live').map((s) => s.channel_id));
     const out: CatalogItem[] = [];
     for (const c of iptv) {
-      const a = this.relay.access(c, v.country, v.tier);
+      const a = this.relay.access(c, v.country, this.tierFor(v, c.id));
       if (a.state === 'denied') continue; // pas de licence / pays / expirée / désactivée : jamais présentée comme disponible
       out.push({ id: c.id, kind: 'iptv', name: c.name, logoUrl: c.logo_url, country: c.country, languages: c.languages, category: c.category, description: c.description,
         requiresPlan: c.requires_plan, access: a.state, live: liveIds.has(c.id), favorite: favs.has(c.id), isDemo: c.is_demo });
@@ -110,7 +122,7 @@ export class TvService {
     if (!ch && !item) throw new NotFoundException('Chaîne introuvable');
     let access: { state: 'available' | 'locked' | 'denied'; reason?: string; message?: string };
     if (item) access = { state: item.access };
-    else if (ch) { const a = this.relay.access(ch, v.country, v.tier); access = a.state === 'denied' ? { state: 'denied', reason: a.reason, message: denialText(a.reason) } : { state: a.state }; }
+    else if (ch) { const a = this.relay.access(ch, v.country, this.tierFor(v, ch.id)); access = a.state === 'denied' ? { state: 'denied', reason: a.reason, message: denialText(a.reason) } : { state: a.state }; }
     else access = { state: 'denied', reason: 'inactive', message: denialText('inactive') };
     if (access.state === 'denied' && !ch) throw new NotFoundException('Chaîne introuvable');
     if (!item && access.state === 'denied') {
@@ -138,7 +150,7 @@ export class TvService {
     const out: { channelId: string; name: string; logoUrl: string | null; access: 'available' | 'locked'; requiresPlan: PlanTier; startsAt: string | null }[] = [];
     for (const s of scheds) {
       const c = chans.find((x) => x.id === s.channel_id); if (!c) continue;
-      const a = this.relay.access(c, v.country, v.tier);
+      const a = this.relay.access(c, v.country, this.tierFor(v, c.id));
       if (a.state === 'denied') continue;
       out.push({ channelId: c.id, name: c.name, logoUrl: c.logo_url, access: a.state, requiresPlan: c.requires_plan, startsAt: s.starts_at });
     }
@@ -148,6 +160,7 @@ export class TvService {
   // ───────────────── lecture d'une chaîne
   /** Sources lisibles (par priorité) d'une chaîne pour ce visiteur. Les refus sont journalisés et expliqués. */
   async play(channelId: string, v: Viewer, ctx: { origin: string; matchId?: string; platform?: string | null; deviceId?: string | null }) {
+    if (v.suspended) throw new ForbiddenException({ reason: 'suspended', message: denialText('suspended') });
     const free = (await this.freeChannels([channelId]))[0];
     if (free) {
       await this.touchHistory(v, channelId, ctx.matchId);
@@ -155,7 +168,7 @@ export class TvService {
     }
     const ch = await this.relay.loadChannel(channelId);
     if (!ch) throw new NotFoundException('Chaîne introuvable');
-    const a = this.relay.access(ch, v.country, v.tier);
+    const a = this.relay.access(ch, v.country, this.tierFor(v, ch.id));
     if (a.state === 'denied') {
       await this.logError(v, { channelId, matchId: ctx.matchId, code: `denied:${a.reason}`, platform: ctx.platform });
       throw new ForbiddenException({ reason: a.reason, message: denialText(a.reason) });
@@ -191,7 +204,7 @@ export class TvService {
     const chans = await this.iptvChannels(scheds.map((s) => s.channel_id));
     const sources: { id: string; protocol: string; url: string; drm: string | null; label: string }[] = []; const locked: string[] = []; let needsDevice = false;
     for (const c of chans) {
-      const a = this.relay.access(c, v.country, v.tier);
+      const a = this.relay.access(c, v.country, this.tierFor(v, c.id));
       if (a.state === 'locked') { locked.push(`tv:${c.id}`); continue; }
       if (a.state !== 'available') continue;
       for (const s of a.sources) {

@@ -5,7 +5,7 @@ import { Reflector } from '@nestjs/core';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { hasRole, ROLES_KEY, type Role } from './roles.js';
 
-export interface AuthUser { id: string; role: Role; country?: string | null }
+export interface AuthUser { id: string; role: Role; country?: string | null; email?: string | null }
 
 /** Garde globale : jeton Supabase obligatoire, sauf routes @Public(). */
 @Injectable()
@@ -28,6 +28,7 @@ export class AuthGuard implements CanActivate {
           id: data.user.id,
           role: (profile?.role ?? 'user') as Role,
           country: profile?.country_code ?? null,
+          email: data.user.email ?? null,
         } satisfies AuthUser;
       } else if (!isPublic) {
         throw new UnauthorizedException('Jeton invalide');

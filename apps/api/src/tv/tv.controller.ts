@@ -2,8 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPip
 import { z } from 'zod';
 import { Public } from '../auth/roles.js';
 import type { AuthUser } from '../auth/auth.guard.js';
-import { isEntitled } from '../premium/entitlement.js';
-import { PremiumService } from '../premium/premium.service.js';
+import { AccessService } from '../access/access.service.js';
 import { resolveCountry, type GeoMode } from '../streaming/geo.js';
 import type { PlanTier } from '../streaming/rights.js';
 import { TvService, type Viewer } from './tv.service.js';
@@ -31,14 +30,14 @@ const errorBody = z.object({
  */
 @Controller('tv')
 export class TvController {
-  constructor(private readonly tv: TvService, private readonly premium: PremiumService) {}
+  constructor(private readonly tv: TvService, private readonly access: AccessService) {}
 
+  /** Qui regarde, d'après l'état RÉEL du compte (essai, abonnement, offre, suspension) lu à cet instant. */
   private async viewer(req: R): Promise<Viewer> {
-    const sub = req.user ? await this.premium.activeSubscription(req.user.id) : null;
-    const entitled = isEntitled(sub);
+    const e = req.user ? await this.access.resolve(req.user.id) : null;
     const mode: GeoMode = process.env.GEO_MODE === 'profile' ? 'profile' : 'header';
-    const tier: PlanTier = entitled ? 'yearly' : 'free';
-    return { userId: req.user?.id ?? null, country: resolveCountry(req.headers, req.user?.country, mode), tier, hasSub: !!sub && entitled, subMaxDevices: sub?.plans?.max_devices ?? null };
+    const tier: PlanTier = e?.entitled ? 'yearly' : 'free';
+    return { userId: req.user?.id ?? null, country: resolveCountry(req.headers, req.user?.country, mode), tier, hasSub: !!e?.entitled, subMaxDevices: e?.maxDevices ?? null, suspended: e?.suspended ?? false, channelIds: e?.channelIds ?? null };
   }
   private origin(req: R) { return process.env.PUBLIC_API_URL?.replace(/\/$/, '') ?? `${req.protocol ?? 'https'}://${req.get?.('host') ?? ''}`; }
 

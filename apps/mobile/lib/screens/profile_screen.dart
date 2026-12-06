@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config.dart';
 import '../theme.dart';
+import '../models/access.dart';
 import '../services/api_client.dart';
+import '../widgets/access_banner.dart';
 import 'login_screen.dart';
 import 'premium_screen.dart';
 import 'subscription_screen.dart';
@@ -16,6 +18,15 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
+  late Future<AccessInfo?> _access = _loadAccess();
+  Future<AccessInfo?> _loadAccess() => _session == null || widget.api == null ? Future.value(null) : widget.api!.access();
+
+  void _subscribe() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api!))).then((_) {
+      if (mounted) setState(() { _access = _loadAccess(); });
+    });
+  }
+
   Session? get _session => Config.authEnabled ? Supabase.instance.client.auth.currentSession : null;
 
   Future<void> _toggle() async {
@@ -24,7 +35,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } else {
       await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LoginScreen()));
     }
-    if (mounted) setState(() {});
+    if (mounted) setState(() { _access = _loadAccess(); });
   }
 
   @override
@@ -51,6 +62,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         ]),
         const SizedBox(height: 24),
+        if (widget.api != null && _session != null)
+          FutureBuilder<AccessInfo?>(
+            future: _access,
+            builder: (_, snap) => snap.data == null ? const SizedBox.shrink() : Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: AccessCard(access: snap.data!, onSubscribe: _subscribe),
+            ),
+          ),
         if (widget.api != null) ...[
           FilledButton.icon(
             icon: const Icon(Icons.workspace_premium),

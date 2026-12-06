@@ -2,7 +2,8 @@ import { BadRequestException, Controller, Get, InternalServerErrorException, Par
 import { Public } from '../auth/roles.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import type { AuthUser } from '../auth/auth.guard.js';
-import { DEVICE_KEY_RE, isEntitled } from '../premium/entitlement.js';
+import { AccessService } from '../access/access.service.js';
+import { DEVICE_KEY_RE } from '../premium/entitlement.js';
 import { PremiumService } from '../premium/premium.service.js';
 import { resolveCountry, type GeoMode } from "./geo.js";
 import { TvService } from '../tv/tv.service.js';
@@ -12,7 +13,7 @@ type R = { user?: AuthUser; headers: Record<string, string | string[] | undefine
 
 @Controller('matches/:id/streams')
 export class StreamingController {
-  constructor(private readonly db: SupabaseService, private readonly premium: PremiumService, private readonly tv: TvService) {}
+  constructor(private readonly db: SupabaseService, private readonly premium: PremiumService, private readonly tv: TvService, private readonly access: AccessService) {}
 
   /**
    * Accessible sans compte : un visiteur reçoit les flux gratuits et la liste (sans URL) des flux Premium.
@@ -28,8 +29,9 @@ export class StreamingController {
       .eq('match_id', matchId);
     if (error) throw new InternalServerErrorException('Lecture des sources impossible');
 
-    const sub = req.user ? await this.premium.activeSubscription(req.user.id) : null;
-    const entitled = isEntitled(sub);
+    // Accès RÉEL du client (abonnement OU essai, suspension), calculé maintenant avec l'horloge du serveur.
+    const ent = req.user ? await this.access.resolve(req.user.id) : null;
+    const entitled = !!ent?.entitled;
     // « requires_plan » ≠ free signifie Premium : tout abonnement actif et valide donne accès à tous les flux Premium.
     const tier: PlanTier = entitled ? 'yearly' : 'free';
 
@@ -39,16 +41,16 @@ export class StreamingController {
 
     // Chaînes TV programmées pour ce match : mêmes règles (licence, pays, dates, abonnement) via le module TV.
     const origin = process.env.PUBLIC_API_URL?.replace(/\/$/, '') ?? `${req.protocol ?? 'https'}://${req.get?.('host') ?? ''}`;
-    const tvPlay = await this.tv.matchPlayables(matchId, { userId: req.user?.id ?? null, country, tier }, origin);
+    const tvPlay = await this.tv.matchPlayables(matchId, { userId: req.user?.id ?? null, country, tier, suspended: ent?.suspended ?? false, channelIds: ent?.channelIds ?? null }, origin);
 
     // Limite d'appareils : uniquement pour la lecture d'un flux Premium.
     const needsDevice = playable.some((s) => s.requires_plan !== 'free') || tvPlay.needsDevice;
-    if (needsDevice && req.user && sub) {
+    if (needsDevice && req.user && entitled) {
       const raw = req.headers['x-device-id'];
       const key = (Array.isArray(raw) ? raw[0] : raw) ?? '';
       if (!DEVICE_KEY_RE.test(key)) throw new BadRequestException('Identifiant d\'appareil requis pour un flux Premium');
       const plat = req.headers['x-device-platform'];
-      await this.premium.authorizeDevice(req.user.id, key, (Array.isArray(plat) ? plat[0] : plat)?.slice(0, 40) ?? null, sub.plans?.max_devices ?? 2);
+      await this.premium.authorizeDevice(req.user.id, key, (Array.isArray(plat) ? plat[0] : plat)?.slice(0, 40) ?? null, ent?.maxDevices ?? 2);
     }
 
     return {

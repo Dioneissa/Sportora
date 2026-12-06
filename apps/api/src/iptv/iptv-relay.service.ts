@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { AccessService } from '../access/access.service.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import type { PlanTier } from '../streaming/rights.js';
 import { evaluateChannel, type ChannelAccess, type ChannelRow, type RightRow, type SourceRow } from './channel-access.js';
@@ -32,7 +33,7 @@ export class IptvRelayService {
   private readonly recheck = new Map<string, { at: number; url: string | null }>();
   private warned = false;
 
-  constructor(private readonly db: SupabaseService) {
+  constructor(private readonly db: SupabaseService, @Optional() private readonly accessSvc?: AccessService) {
     try { this.cfg = relayConfigFromEnv(); } catch (e) { this.cfg = null; this.log.error(`Configuration IPTV invalide : ${(e as Error).message}`); }
     const dev = process.env.NODE_ENV !== 'production';
     this.allowPrivate = process.env.IPTV_ALLOW_PRIVATE_UPSTREAM === 'on' && dev; // tests locaux uniquement
@@ -75,13 +76,23 @@ export class IptvRelayService {
 
   /** Les droits ont pu être retirés depuis l'émission du jeton : revérification (cache 30 s) à chaque lecture de playlist. */
   async resolve(claims: PlaybackClaims): Promise<string | null> {
-    const key = `${claims.ch}:${claims.src ?? ''}:${claims.cc ?? ''}`;
+    const key = `${claims.sub}:${claims.ch}:${claims.src ?? ''}:${claims.cc ?? ''}`;
     const hit = this.recheck.get(key);
     if (hit && Date.now() - hit.at < RECHECK_MS) return hit.url;
     const ch = await this.loadChannel(claims.ch);
     let url: string | null = null;
     if (ch) {
-      const a = this.access(ch, claims.cc ?? null, 'yearly');
+      // Abonnement / essai / suspension revérifiés À CHAQUE rafraîchissement : un compte expiré ne lit plus, même avec un jeton encore valide.
+      let tier: PlanTier = 'free';
+      let ids: string[] | null = null;
+      let blocked = false;
+      if (claims.sub !== 'anon' && this.accessSvc) {
+        const e = await this.accessSvc.resolve(claims.sub);
+        blocked = e.suspended;
+        if (e.entitled) { tier = 'yearly'; ids = e.channelIds; }
+      }
+      const eff: PlanTier = tier === 'free' ? 'free' : (!ids || ids.includes(ch.id) ? tier : 'free');
+      const a = blocked ? ({ state: 'denied', reason: 'inactive' } as ChannelAccess) : this.access(ch, claims.cc ?? null, eff);
       const src = a.state === 'available' ? a.sources.find((s) => !claims.src || s.id === claims.src) : undefined;
       if (src) url = src.kind === 'panel' ? (this.cfg!.line ? liveUrl(this.cfg!.line, ch.external_id) : null) : (src.url ?? null);
     }

@@ -15,6 +15,7 @@ import { MatchesController } from './matches/matches.controller.js';
 import { MeController } from "./me/me.controller.js";
 import { ChannelsController } from './channels/channels.controller.js';
 import { ChannelsService } from './channels/channels.service.js';
+import { AccessModule } from './access/access.module.js';
 import { GoalModule } from './goal/goal.module.js';
 import { IptvModule } from './iptv/iptv.module.js';
 import { TvController } from './tv/tv.controller.js';
@@ -31,6 +32,7 @@ import { SupabaseModule } from './supabase/supabase.module.js';
     SupabaseModule,
     SportsDataModule,
     GoalModule,
+    AccessModule,
     IptvModule,
   ],
   controllers: [SportsController, MatchesController, StreamingController, MeController, AdminApiController, ChannelsController, HealthController, ExploreController, CompetitionsController, PremiumController, AdminPremiumController, TvController],

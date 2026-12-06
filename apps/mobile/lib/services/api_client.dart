@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:http/http.dart' as http;
+import '../models/access.dart';
 import '../models/models.dart';
 import '../models/tv.dart';
 
@@ -173,6 +174,17 @@ class ApiClient {
     final j = Map<String, dynamic>.from(await _get('/plans') as Map);
     return (paymentsMode: (j['paymentsMode'] ?? 'off') as String,
         plans: ((j['plans'] ?? const []) as List).map((e) => PlanOffer.fromJson(Map<String, dynamic>.from(e as Map))).toList());
+  }
+
+  /// État d'accès (essai, abonnement, suspension) décidé par le serveur ; démarre l'essai automatique s'il est dû.
+  /// Renvoie null pour un visiteur non connecté ou si le serveur est injoignable : l'interface n'affiche alors rien.
+  Future<AccessInfo?> access() async {
+    try {
+      final j = await _get('/me/access');
+      return j is Map ? AccessInfo.fromJson(Map<String, dynamic>.from(j)) : null;
+    } catch (_) {
+      return null; // visiteur, serveur injoignable ou réponse inattendue : aucun bandeau, rien d'inventé
+    }
   }
 
   Future<Map<String, dynamic>> subscription() async => Map<String, dynamic>.from(await _get('/me/subscription') as Map);

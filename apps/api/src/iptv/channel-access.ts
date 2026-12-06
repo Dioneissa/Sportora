@@ -37,12 +37,13 @@ export function evaluateChannel(ch: ChannelRow, country: string | null, tier: Pl
 }
 
 /** Message clair côté client pour chaque refus. */
-export function denialText(reason: Denial | 'demo' | 'no_source' | 'plan'): string {
+export function denialText(reason: Denial | 'demo' | 'no_source' | 'plan' | 'suspended'): string {
   switch (reason) {
     case 'territory': return "Cette chaîne n'est pas disponible dans votre pays (restriction de droits de diffusion).";
     case 'expired': return 'Les droits de diffusion de cette chaîne ont expiré ou ne sont pas encore ouverts.';
     case 'no_license': return "Cette chaîne n'est pas encore validée (licence de diffusion manquante).";
     case 'plan': return "Cette chaîne est réservée aux abonnés : choisissez une offre pour la regarder.";
+    case 'suspended': return "Votre compte est temporairement suspendu : l'accès aux contenus est bloqué.";
     case 'demo': return 'Chaîne de démonstration : non diffusable.';
     case 'no_source': return "Aucune source vidéo n'est configurée pour cette chaîne.";
     default: return 'Cette chaîne est temporairement désactivée.';
