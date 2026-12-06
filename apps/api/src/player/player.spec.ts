@@ -76,6 +76,7 @@ beforeAll(async () => {
       if (m) { const a = Number(m[1]), b = m[2] ? Number(m[2]) : MOVIE.length - 1; res.writeHead(206, { 'content-type': 'video/x-matroska', 'content-range': `bytes ${a}-${b}/${MOVIE.length}`, 'content-length': String(b - a + 1) }); return void res.end(MOVIE.subarray(a, b + 1)); }
       res.writeHead(200, { 'content-type': 'video/x-matroska', 'content-length': String(MOVIE.length), 'accept-ranges': 'bytes' }); return void res.end(MOVIE);
     }
+    if (u.pathname === '/m3u/forbidden.m3u') { res.writeHead(403); return void res.end('Forbidden'); }
     if (u.pathname === '/m3u/list.m3u') {
       res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
       return void res.end(`#EXTM3U url-tvg="http://x/epg.xml"\n#EXTINF:-1 tvg-id="s1" tvg-logo="http://x/l.png" group-title="Sport",Sport M3U\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/101.m3u8\n#EXTINF:-1 group-title="Cinéma",Film M3U\nhttp://127.0.0.1:${port}/movie/${XUSER}/${XPASS}/201.mkv\n#EXTINF:-1 group-title="Cinéma",Rtmp ignoré\nrtmp://x/y\n`);
@@ -715,6 +716,14 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await expect(activations.edit(ADMIN, extAct, { connectionId: c.id })).rejects.toThrow(/playlist externe/);
     expect(await connections.list()).toHaveLength(1);                                      // seule la connexion enregistrée du parcours B existe
     expect((await activations.entitlementFor(reg, T0)).entitled).toBe(true);
+  });
+
+  it('D8. M3U : l’erreur du fournisseur est expliquée (HTTP refusé, réponse qui n’est pas une playlist) au lieu de « vide ou illisible »', async () => {
+    const r = await external.validate({ kind: 'm3u', url: `${server()}/m3u/forbidden.m3u`, confirmSourceAuthorized: true });
+    expect(r.ok).toBe(false); expect(r.message).toMatch(/HTTP 403/);
+    const r2 = await external.validate({ kind: 'm3u', url: `${server()}/panel/dev_api.php?api_key=x`, confirmSourceAuthorized: true });
+    expect(r2.ok).toBe(false); expect(r2.message).toMatch(/pas renvoyé une playlist/);
+    expect((await external.validate({ kind: 'm3u', url: `${server()}/m3u/list.m3u`, confirmSourceAuthorized: true })).ok).toBe(true);
   });
 
   it('D7. Sécurité réseau : une adresse interne (SSRF) est refusée, sans rien enregistrer', async () => {

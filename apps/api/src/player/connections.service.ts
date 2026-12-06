@@ -67,7 +67,14 @@ export class ConnectionsService {
         const cats = await x.categories('live').catch(() => []);
         return { ok: info.active, message: info.active ? 'Connexion Xtream Codes valide' : `Compte ${info.status}`, details: { status: info.status, expiresAt: info.expiresAt, maxConnections: info.maxConnections, activeConnections: info.activeConnections, liveCategories: cats.length } };
       }
-      const text = 'content' in secrets ? secrets.content : await (await this.fetcher(secrets.url)).text();
+      let text: string;
+      if ('content' in secrets) text = secrets.content;
+      else {
+        const res = await this.fetcher(secrets.url);
+        if (!res.ok) return { ok: false, message: `Le fournisseur a répondu HTTP ${res.status} (adresse bloquée, identifiants refusés ou ligne expirée ?)` };
+        text = await res.text();
+        if (!/^\s*#EXTM3U/i.test(text)) return { ok: false, message: `Le fournisseur n'a pas renvoyé une playlist M3U (réponse de ${text.length} caractères)` };
+      }
       const r = parseM3u(text, (u) => u.slice(-8));
       return r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, ignored: r.skipped } }
         : { ok: false, message: 'Playlist vide ou illisible' };

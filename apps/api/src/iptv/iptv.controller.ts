@@ -1,7 +1,8 @@
-import { Controller, Get, Headers, NotFoundException, Param, Res } from '@nestjs/common';
+import { Controller, Get, Headers, Logger, NotFoundException, Param, Res } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
+import { redact } from './redact.js';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
 import { canGoDirect, looksLikePlaylist, rewritePlaylist } from './relay.js';
@@ -16,7 +17,14 @@ const MAX_PLAYLIST_BYTES = 2_000_000;
  */
 @Controller('iptv')
 export class IptvController {
+  private readonly log = new Logger('IptvRelay');
   constructor(private readonly relay: IptvRelayService) {}
+
+  /** Diagnostic sans secret : étape, hôte du fournisseur, code reçu. Jamais d'identifiants ni de chemin complet. */
+  private trace(stage: string, url: string, status: number | string) {
+    let host = '?'; try { host = new URL(url).host; } catch { /* adresse illisible */ }
+    this.log.warn(redact(`${stage} fournisseur=${host} statut=${status}`));
+  }
 
   private deny(res: Response): never { res.setHeader('Cache-Control', 'no-store'); throw new NotFoundException(); }
 
@@ -101,8 +109,8 @@ export class IptvController {
   private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: { direct: boolean; secrets: string[] }) {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
-    try { up = await this.relay.fetchUpstream(url, range); } catch { res.status(502).end(); return; }
-    if (!up.res.ok && up.res.status !== 206) { await up.res.body?.cancel(); res.status(up.res.status === 404 ? 404 : 502).end(); return; }
+    try { up = await this.relay.fetchUpstream(url, range); } catch (e) { this.trace('amont injoignable', url, (e as Error)?.message?.slice(0, 80) ?? 'erreur'); res.status(502).end(); return; }
+    if (!up.res.ok && up.res.status !== 206) { this.trace('amont refuse', url, up.res.status); await up.res.body?.cancel(); res.status(up.res.status === 404 ? 404 : 502).end(); return; }
 
     const ctype = up.res.headers.get('content-type');
     const asText = /mpegurl|text\//i.test(ctype ?? '') || /\.m3u8?(\?|$)/i.test(up.finalUrl);
