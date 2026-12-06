@@ -5,6 +5,7 @@ import { PremiumService } from '../premium/premium.service.js';
 import { FakeDb } from '../tv/testing/fake-db.js';
 import { TvService, type Viewer } from '../tv/tv.service.js';
 import { accountState } from './account-status.js';
+import { decideGate } from './gate.js';
 import { AccessService } from './access.service.js';
 import { evaluateTrialStart, hashSignal, normalizeEmail, parseTrialSettings } from './trial-rules.js';
 
@@ -223,5 +224,56 @@ describe('essai, abonnement et accès réel (10 scénarios)', () => {
     db.tables.iptv_channels![1]!.rights = [];
     await access.ensureTrial(user(U1, 'a@example.com'), { deviceId: DEV1 }, T0);
     expect(await items(await viewer(U1))).toEqual({ A: 'available' }); // B n'est pas présentée
+  });
+  it('Un clic : « Obtenir mon test gratuit » crée l’essai, ouvre le direct et le même compte ne peut pas le refaire', async () => {
+    const before = await viewer(U1);
+    expect((await items(before)).A).toBe('locked'); // fermé sans essai
+    const out = await access.ensureTrial(user(U1, 'amadou@example.com'), { deviceId: DEV1 }, T0, { claim: true });
+    expect(out.started).toBe(true);
+    expect(out.entitlement).toMatchObject({ status: 'trial_active', startedAt: T0.toISOString(), endsAt: at(7 * DAY).toISOString() });
+    expect((await items(await viewer(U1))).A).toBe('available'); // droits actifs immédiatement
+    const twice = await access.ensureTrial(user(U1, 'amadou@example.com'), { deviceId: DEV1 }, at(1000), { claim: true });
+    expect(twice.started).toBe(false); expect(twice.denied?.reason).toBe('already_had_trial');
+    expect(db.tables.trials).toHaveLength(1);
+  });
+
+  it('Un clic : un compte plus ancien qui n’a jamais eu d’essai y a droit ; l’automatique reste réservé aux nouveaux', async () => {
+    db.tables.profiles![0]!.created_at = '2026-11-01T00:00:00Z';
+    expect((await access.ensureTrial(user(U1, 'a@example.com', '2026-11-01T00:00:00Z'), { deviceId: DEV1 }, T0)).started).toBe(false);
+    expect((await access.ensureTrial(user(U1, 'a@example.com', '2026-11-01T00:00:00Z'), { deviceId: DEV1 }, T0, { claim: true })).started).toBe(true);
+  });
+
+  it('Un clic : essai déjà utilisé sur l’appareil, ou essai expiré → refus clair, aucun essai créé', async () => {
+    await access.ensureTrial(user(U1, 'a@example.com'), { deviceId: DEV1 }, T0, { claim: true });
+    const other = await access.ensureTrial(user(U2, 'b@example.com'), { deviceId: DEV1 }, T0, { claim: true });
+    expect(other).toMatchObject({ started: false, denied: { reason: 'device_used' } });
+    const later = await access.ensureTrial(user(U1, 'a@example.com'), { deviceId: DEV1 }, at(8 * DAY), { claim: true });
+    expect(later.entitlement.status).toBe('trial_expired'); expect(later.denied?.reason).toBe('already_had_trial');
+  });
+
+  it('Un clic : essai fermé par l’administrateur → refus, rien n’est créé', async () => {
+    db.tables.app_settings![0]!.value = { enabled: false, days: 7, plan_id: PLAN };
+    expect(await access.trialOffer(T0)).toMatchObject({ offered: false });
+    const out = await access.ensureTrial(user(U1, 'a@example.com'), { deviceId: DEV1 }, T0, { claim: true });
+    expect(out.started).toBe(false); expect(db.tables.trials ?? []).toHaveLength(0);
+  });
+});
+
+describe('décision d’accès à un direct (un seul moteur pour tous les sports)', () => {
+  const base = { loggedIn: true, status: 'new' as const, entitled: false, trialOffered: true, playable: 0, locked: 1 };
+  it('visiteur : test gratuit proposé s’il est ouvert, sinon abonnement seulement', () => {
+    expect(decideGate({ ...base, loggedIn: false, status: null })).toMatchObject({ state: 'login_required', trialAvailable: true, canSubscribe: true });
+    expect(decideGate({ ...base, loggedIn: false, status: null, trialOffered: false })).toMatchObject({ trialAvailable: false, canSubscribe: true });
+  });
+  it('compte nouveau : test en un clic ; essai terminé ou abonnement expiré : abonnement uniquement', () => {
+    expect(decideGate(base)).toMatchObject({ state: 'trial_available', trialAvailable: true });
+    expect(decideGate({ ...base, status: 'trial_expired' })).toMatchObject({ state: 'subscribe', trialAvailable: false });
+    expect(decideGate({ ...base, status: 'subscription_expired' })).toMatchObject({ state: 'subscribe', trialAvailable: false });
+  });
+  it('accès actif mais contenu hors offre → autres offres ; lisible → ouvert ; non vendable → indisponible ; suspendu → bloqué', () => {
+    expect(decideGate({ ...base, status: 'trial_active', entitled: true })).toMatchObject({ state: 'not_included', canSubscribe: true });
+    expect(decideGate({ ...base, status: 'trial_active', entitled: true, playable: 1, locked: 0 }).state).toBe('open');
+    expect(decideGate({ ...base, locked: 0 }).state).toBe('unavailable'); // pas de licence/pays : rien à vendre, pas d'essai gâché
+    expect(decideGate({ ...base, status: 'suspended', playable: 1 })).toMatchObject({ state: 'suspended', canSubscribe: false });
   });
 });

@@ -53,6 +53,8 @@ void main() {
     expect(find.text('Se connecter'), findsNothing); // aucune demande de compte tant qu'on ne clique pas
     await tester.tap(find.text('Regarder'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Voir les abonnements')); // la fenêtre d'accès propose les offres
+    await tester.pumpAndSettle();
     expect(find.text('Sportora Premium'), findsOneWidget);
     expect(find.text('2500 XOF'), findsOneWidget);
     expect(find.text('Devenir Premium'), findsOneWidget);

@@ -3,6 +3,7 @@ import { Public } from '../auth/roles.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import type { AuthUser } from '../auth/auth.guard.js';
 import { AccessService } from '../access/access.service.js';
+import { decideGate } from '../access/gate.js';
 import { DEVICE_KEY_RE } from '../premium/entitlement.js';
 import { PremiumService } from '../premium/premium.service.js';
 import { resolveCountry, type GeoMode } from "./geo.js";
@@ -53,15 +54,19 @@ export class StreamingController {
       await this.premium.authorizeDevice(req.user.id, key, (Array.isArray(plat) ? plat[0] : plat)?.slice(0, 40) ?? null, ent?.maxDevices ?? 2);
     }
 
-    return {
-      sources: [
+    const sources = [
         ...playable.map((s) => ({ id: s.id, protocol: s.protocol, url: s.url, drm: s.drm_scheme ?? null })),
         ...tvPlay.sources,
-      ],
+    ];
+    const lockedIds = [...locked, ...tvPlay.locked];
+    // Décision unique « que proposer ? » (même fonction pour tous les sports et pour les chaînes) : voir access/gate.ts.
+    const gate = decideGate({ loggedIn: !!req.user, status: ent?.status ?? null, entitled, trialOffered: (await this.access.trialOffer()).offered, playable: sources.length, locked: lockedIds.length });
+    return {
+      sources,
       officialLinks: external.map((s) => ({ id: s.id, url: s.url })),
       // Flux Premium non lisibles par ce visiteur : identifiants seulement, jamais d'URL.
-      locked: [...locked, ...tvPlay.locked].map((id) => ({ id })),
-      access: { loggedIn: !!req.user, premium: entitled, reason },
+      locked: lockedIds.map((id) => ({ id })),
+      access: { loggedIn: !!req.user, premium: entitled, reason, status: ent?.status ?? null, gate },
     };
   }
 }

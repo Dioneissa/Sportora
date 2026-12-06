@@ -3,11 +3,11 @@ import '../config.dart';
 import '../models/tv.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import '../widgets/access_gate.dart';
 import '../widgets/data_states.dart';
 import '../widgets/match_card.dart';
 import 'login_screen.dart';
 import 'match_detail_screen.dart';
-import 'premium_screen.dart';
 import 'tv_player_screen.dart';
 
 /// Page d'une chaîne : informations, accès, « Regarder en direct », matchs en cours, à venir et passés (heure locale).
@@ -109,8 +109,8 @@ class _TvChannelScreenState extends State<TvChannelScreen> {
           const SizedBox(height: 12),
           FilledButton(
             onPressed: () async {
-              final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api, reason: c.name)));
-              if (ok == true && mounted) _reload();
+              final ok = await showAccessGate(context, api: widget.api, subject: c.name, channel: true);
+              if (ok && mounted) _reload();
             },
             child: const Text('Voir les offres'),
           ),

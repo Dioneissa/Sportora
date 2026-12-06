@@ -4,9 +4,9 @@ import '../config.dart';
 import '../models/tv.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import '../widgets/access_gate.dart';
 import '../widgets/live_player.dart';
 import 'login_screen.dart';
-import 'premium_screen.dart';
 
 /// Lecture d'une chaîne (ou d'une chaîne pour un match donné). Le serveur décide de tout : droits, pays, abonnement, appareil.
 /// Un refus affiche un message clair et ne démarre aucun flux ; un flux en panne ne bloque pas l'écran.
@@ -48,8 +48,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
             if (reason == 'plan')
               FilledButton(
                 onPressed: () async {
-                  final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api, reason: widget.title)));
-                  if (ok == true && mounted) setState(() => _epoch++);
+                  final ok = await showAccessGate(context, api: widget.api, subject: widget.title, channel: true);
+                  if (ok && mounted) setState(() => _epoch++);
                 },
                 child: const Text('Voir les offres'),
               ),

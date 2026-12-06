@@ -91,11 +91,16 @@ export class AccessService {
    * Démarre l'essai d'un NOUVEAU client, une seule fois et sans intervention : à appeler à chaque ouverture de session
    * (idempotent). Un échec de contrôle n'est jamais une erreur : le client est simplement informé.
    */
-  async ensureTrial(user: { id: string; email?: string | null; createdAt?: string | null }, signals: { deviceId?: string | null; ip?: string | null }, now = new Date()): Promise<TrialOutcome> {
+  async ensureTrial(user: { id: string; email?: string | null; createdAt?: string | null }, signals: { deviceId?: string | null; ip?: string | null }, now = new Date(), opts: { claim?: boolean } = {}): Promise<TrialOutcome> {
     const ent = await this.resolve(user.id, now);
     const settings = await this.settings(now);
     const offered = settings.enabled && !!settings.planId;
-    if (ent.status !== 'new') return { entitlement: ent, offered, started: false };
+    if (ent.status !== 'new') {
+      // Demande explicite d'un client qui n'est plus « nouveau » : on dit pourquoi l'essai n'est pas possible (sauf s'il a déjà accès).
+      const why: TrialDenial | null = !opts.claim ? null : ent.status === 'trial_active' || ent.status === 'trial_expired' ? 'already_had_trial'
+        : ent.status === 'subscription_expired' ? 'already_subscribed' : ent.status === 'suspended' ? 'suspended' : null;
+      return { entitlement: ent, offered, started: false, ...(why ? { denied: { reason: why, message: TRIAL_DENIAL_TEXT[why] } } : {}) };
+    }
     if (!offered) return { entitlement: ent, offered: false, started: false, denied: { reason: settings.enabled ? 'no_plan' : 'disabled', message: TRIAL_DENIAL_TEXT[settings.enabled ? 'no_plan' : 'disabled'] } };
 
     const db = this.db.admin;
@@ -110,7 +115,7 @@ export class AccessService {
 
     const verdict = evaluateTrialStart({
       settings, now, accountCreatedAt: created, suspended: false, hadTrial: false, hadSubscription: false,
-      hasDevice: !!device, deviceTaken: await taken('device_hash', device), emailTaken: await taken('email_hash', email), ipCountLast24h: ipCount,
+      explicitClaim: opts.claim === true, hasDevice: !!device, deviceTaken: await taken('device_hash', device), emailTaken: await taken('email_hash', email), ipCountLast24h: ipCount,
     });
     if (!verdict.ok) return { entitlement: ent, offered, started: false, denied: { reason: verdict.reason, message: TRIAL_DENIAL_TEXT[verdict.reason] } };
 
@@ -125,6 +130,12 @@ export class AccessService {
       return { entitlement: now2, offered, started: false, denied: now2.status === 'new' ? { reason: 'device_used', message: TRIAL_DENIAL_TEXT.device_used } : undefined };
     }
     return { entitlement: await this.resolve(user.id, now), offered, started: true };
+  }
+
+  /** L'essai est-il proposé à ce visiteur ? (réglages ouverts + offre choisie). L'éligibilité finale est jugée à la demande. */
+  async trialOffer(now = new Date()): Promise<{ offered: boolean; days: number }> {
+    const s = await this.settings(now);
+    return { offered: s.enabled && !!s.planId, days: s.days };
   }
 
   // ───────────── actions d'administration (toujours tracées)

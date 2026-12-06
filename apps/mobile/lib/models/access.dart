@@ -8,10 +8,12 @@ class AccessInfo {
   final int? daysLeft;
   final int? secondsLeft;
   final bool trialOffered, trialStarted;
+  /// Raison serveur d'un essai refusé (déjà utilisé, appareil déjà vu…), à montrer telle quelle.
+  final String? trialDenied;
 
   const AccessInfo({
     required this.status, required this.entitled, this.planName, this.message, this.startedAt, this.endsAt,
-    this.daysLeft, this.secondsLeft, this.trialOffered = false, this.trialStarted = false,
+    this.daysLeft, this.secondsLeft, this.trialOffered = false, this.trialStarted = false, this.trialDenied,
   });
 
   factory AccessInfo.fromJson(Map<String, dynamic> j) {
@@ -28,6 +30,7 @@ class AccessInfo {
       secondsLeft: (j['secondsLeft'] as num?)?.toInt(),
       trialOffered: t['offered'] == true,
       trialStarted: t['started'] == true,
+      trialDenied: t['denied'] is Map ? (t['denied'] as Map)['message'] as String? : null,
     );
   }
 

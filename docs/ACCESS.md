@@ -30,6 +30,16 @@ Chaque offre a « inclut toutes les chaînes payantes » (comportement historiqu
 - Catalogue, page chaîne, lecture, flux de match : niveau d'accès calculé par client **et par chaîne**.
 - **Relais** : à chaque rafraîchissement de playlist, l'essai/abonnement/suspension du porteur du jeton est revérifié (cache 30 s). Un compte expiré ne lit plus, même avec un jeton encore valide ou une URL conservée.
 
+## Direct : un seul parcours pour tous les sports
+Moteur unique : `AccessService` (statut, essai, offre, suspension) + les moteurs de droits `classify`/`evaluateChannel` (licence, pays, dates) + `decideGate` (`access/gate.ts`), la seule fonction qui décide **quoi proposer** quand un contenu est autorisé dans le pays mais fermé pour le compte. Matchs de tous les sports, événements, compétitions et chaînes TV passent par le même code ; aucune règle par sport.
+
+- `GET /v1/matches/:id/streams` renvoie `access.gate.state` : `open` · `login_required` · `trial_available` · `subscribe` · `not_included` · `suspended` · `unavailable`. Aucune URL n'est donnée tant que le serveur n'a pas validé droits, pays, offre et appareil.
+- `GET /v1/trial/offer` (public) : l'essai est-il proposé ? `POST /v1/me/trial` : **un clic** = vérifier l'éligibilité, créer l'essai, fixer début/fin, ouvrir les droits. Refus explicites (déjà utilisé, appareil/e-mail déjà vus, essai fermé). Un compte plus ancien qui n'a jamais eu d'essai y a droit par ce clic ; l'essai automatique reste réservé aux nouveaux comptes.
+- Application : sur un match **en direct** fermé, la fenêtre « Regarder ce match en direct sur SPORTORA ! » s'ouvre seule ; mêmes boutons sur les chaînes TV. « Obtenir mon test gratuit » → (création de compte si besoin) → essai créé → le serveur relit les droits → le lecteur apparaît sur la même page, sans retour à l'accueil. Essai terminé ou déjà utilisé : « Votre essai est terminé » + « S'abonner maintenant » uniquement.
+- Pas de bouton d'essai quand rien n'est vendable (pas de licence, pays refusé) : l'essai n'est jamais consommé pour rien.
+
+Limites : « disponibilité réelle de la source » = vérifiée à la lecture (le relais et la bascule automatique écartent une source qui ne répond pas), pas par sondage préalable.
+
 ## Paiement
 L'abonnement n'est activé que par `activateFromPayment`, après confirmation **côté serveur** (transition `pending → paid`, idempotente). Aucun fournisseur de paiement réel (Wave, Orange Money, carte) n'est configuré : seul le mode **test** (`PAYMENTS_MODE=simulated`) et l'**activation manuelle** par un administrateur existent. Renouvellement : la nouvelle durée repart de la fin actuelle (aucun jour perdu) ; réactivation : nouvel abonnement après expiration.
 

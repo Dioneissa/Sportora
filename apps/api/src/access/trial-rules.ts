@@ -57,6 +57,8 @@ export interface TrialStartInput {
   settings: TrialSettings; now: Date; accountCreatedAt: string;
   suspended: boolean; hadTrial: boolean; hadSubscription: boolean;
   hasDevice: boolean; deviceTaken: boolean; emailTaken: boolean; ipCountLast24h: number;
+  /** Demande explicite du client (bouton « Obtenir mon test gratuit ») : un compte plus ancien qui n'a jamais eu d'essai y a droit. */
+  explicitClaim?: boolean;
 }
 export type TrialStartVerdict = { ok: true; startsAt: Date; endsAt: Date } | { ok: false; reason: TrialDenial };
 
@@ -67,7 +69,7 @@ export function evaluateTrialStart(i: TrialStartInput): TrialStartVerdict {
   if (!i.settings.planId) return deny('no_plan');
   if (i.hadTrial) return deny('already_had_trial');
   if (i.hadSubscription) return deny('already_subscribed');
-  if (i.settings.enabledAt && Date.parse(i.accountCreatedAt) < Date.parse(i.settings.enabledAt)) return deny('account_before_enabled');
+  if (!i.explicitClaim && i.settings.enabledAt && Date.parse(i.accountCreatedAt) < Date.parse(i.settings.enabledAt)) return deny('account_before_enabled');
   if (!i.hasDevice) return deny('device_missing');
   if (i.deviceTaken) return deny('device_used');
   if (i.emailTaken) return deny('email_used');

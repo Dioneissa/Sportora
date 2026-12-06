@@ -4,12 +4,12 @@ import '../models/models.dart';
 import '../models/tv.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import '../widgets/access_gate.dart';
 import '../widgets/data_states.dart';
 import '../widgets/live_player.dart';
 import '../widgets/match_card.dart';
 import '../widgets/match_info_tabs.dart';
 import '../widgets/standings_view.dart';
-import 'premium_screen.dart';
 import 'tv_player_screen.dart';
 import 'login_screen.dart';
 import '../config.dart';
@@ -24,6 +24,33 @@ class MatchDetailScreen extends StatefulWidget {
 
 class _MatchDetailScreenState extends State<MatchDetailScreen> {
   late Future<StreamInfo> _streams = widget.api.streams(widget.match.id);
+  int _epoch = 0; // change quand l'accès change : relit le contenu et relance le lecteur
+  bool _gateShown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchGate();
+  }
+
+  /// Match en direct : dès que le serveur dit que le contenu est autorisé mais fermé pour ce compte, la fenêtre d'accès s'ouvre
+  /// toute seule (test gratuit / abonnement). Même parcours pour tous les sports ; rien si le contenu n'existe pas ou est déjà lisible.
+  void _watchGate() {
+    _streams.then((info) {
+      if (!mounted || _gateShown || widget.match.status != MatchStatus.live || !info.needsAccess) return;
+      _gateShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _openGate(); });
+    }, onError: (_) {});
+  }
+
+  Future<void> _openGate() async {
+    final m = widget.match;
+    final ok = await showAccessGate(context, api: widget.api, subject: '${m.homeName} – ${m.awayName}');
+    if (ok && mounted) _refreshAccess();
+  }
+
+  /// Après un essai ou un abonnement : relit les flux (droits revérifiés par le serveur) ; le lecteur s'ouvre ici, sur le match.
+  void _refreshAccess() => setState(() { _epoch++; _streams = widget.api.streams(widget.match.id); });
   late Future<Map<String, dynamic>> _details = widget.api.matchDetails(widget.match.id);
 
   Widget _tab(Widget Function(Map<String, dynamic>) build) => FutureBuilder<Map<String, dynamic>>(
@@ -104,7 +131,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
               ]),
             ),
           ),
-        _TvChannelsSection(api: widget.api, match: m),
+        _TvChannelsSection(key: ValueKey('tvch$_epoch'), api: widget.api, match: m, onAccess: _refreshAccess),
         const SizedBox(height: 16),
         FutureBuilder<StreamInfo>(
           future: _streams,
@@ -155,11 +182,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
             FilledButton.icon(
               icon: const Icon(Icons.play_arrow),
               label: const Text('Regarder'),
-              onPressed: () async {
-                final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
-                    builder: (_) => PremiumScreen(api: widget.api, reason: '${m.homeName} – ${m.awayName}')));
-                if (ok == true && mounted) setState(() { _streams = widget.api.streams(widget.match.id); });
-              },
+              onPressed: _openGate,
             ),
           ]),
         ),
@@ -239,19 +262,20 @@ class SourcePlayer extends StatelessWidget {
 class _TvChannelsSection extends StatefulWidget {
   final ApiClient api;
   final MatchItem match;
-  const _TvChannelsSection({required this.api, required this.match});
+  final VoidCallback onAccess;
+  const _TvChannelsSection({super.key, required this.api, required this.match, required this.onAccess});
   @override
   State<_TvChannelsSection> createState() => _TvChannelsSectionState();
 }
 
 class _TvChannelsSectionState extends State<_TvChannelsSection> {
-  late Future<List<MatchChannel>> _f = widget.api.tvMatchChannels(widget.match.id).then((v) => v, onError: (_) => const <MatchChannel>[]);
+  late final Future<List<MatchChannel>> _f = widget.api.tvMatchChannels(widget.match.id).then((v) => v, onError: (_) => const <MatchChannel>[]);
 
   Future<void> _open(MatchChannel c) async {
     final m = widget.match;
     if (c.locked) {
-      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api, reason: '${m.homeName} – ${m.awayName}')));
-      if (ok == true && mounted) setState(() { _f = widget.api.tvMatchChannels(m.id).then((v) => v, onError: (_) => const <MatchChannel>[]); });
+      final ok = await showAccessGate(context, api: widget.api, subject: c.name, channel: true);
+      if (ok && mounted) widget.onAccess();
       return;
     }
     await Navigator.of(context).push(MaterialPageRoute(builder: (_) => TvPlayerScreen(api: widget.api, channelId: c.channelId, title: c.name, matchId: m.id)));

@@ -187,6 +187,21 @@ class ApiClient {
     }
   }
 
+  /// L'essai gratuit est-il proposé (réglage administrateur) ? Public : aussi pour un visiteur. En cas d'erreur : non proposé.
+  Future<bool> trialOffered() async {
+    try {
+      final j = await _get('/trial/offer');
+      return j is Map && j['offered'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// « Obtenir mon test gratuit » : le serveur vérifie l'éligibilité, crée l'essai, fixe les dates et ouvre les droits.
+  /// Renvoie l'état réel du compte ; `trialDenied` porte la raison d'un refus.
+  Future<AccessInfo> claimTrial() async =>
+      AccessInfo.fromJson(Map<String, dynamic>.from(await _send('POST', '/me/trial', null, {}) as Map));
+
   Future<Map<String, dynamic>> subscription() async => Map<String, dynamic>.from(await _get('/me/subscription') as Map);
   Future<void> cancelSubscription() => _send('POST', '/me/subscription/cancel', null, {});
   Future<void> resumeSubscription() => _send('POST', '/me/subscription/resume', null, {});

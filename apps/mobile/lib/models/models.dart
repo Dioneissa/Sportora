@@ -75,7 +75,13 @@ class StreamInfo {
   final bool loggedIn, premium;
   /// Motif quand rien n'est lisible : territory | expired | no_license | inactive.
   final String? reason;
-  const StreamInfo({required this.sources, required this.officialLinks, this.lockedCount = 0, this.loggedIn = false, this.premium = false, this.reason});
+  /// Décision serveur « que proposer ? » : open | login_required | trial_available | subscribe | not_included | suspended | unavailable.
+  final String? gateState;
+  /// Le serveur propose l'essai gratuit pour ce contenu.
+  final bool trialAvailable;
+  const StreamInfo({required this.sources, required this.officialLinks, this.lockedCount = 0, this.loggedIn = false, this.premium = false, this.reason, this.gateState, this.trialAvailable = false});
+  /// Contenu autorisé dans le pays mais fermé pour ce compte : c'est ici que le test gratuit / l'abonnement est proposé.
+  bool get needsAccess => const {'login_required', 'trial_available', 'subscribe', 'not_included'}.contains(gateState);
   factory StreamInfo.fromJson(Map<String, dynamic> j) {
     final access = (j['access'] is Map) ? Map<String, dynamic>.from(j['access'] as Map) : const <String, dynamic>{};
     return StreamInfo(
@@ -85,6 +91,8 @@ class StreamInfo {
       loggedIn: access['loggedIn'] == true,
       premium: access['premium'] == true,
       reason: access['reason'] as String?,
+      gateState: access['gate'] is Map ? (access['gate'] as Map)['state'] as String? : null,
+      trialAvailable: access['gate'] is Map && (access['gate'] as Map)['trialAvailable'] == true,
     );
   }
 }
