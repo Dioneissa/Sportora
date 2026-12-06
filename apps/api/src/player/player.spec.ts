@@ -16,6 +16,8 @@ import { DeviceService, type DeviceRow } from './device.service.js';
 import { classifyUrl, parseM3u } from './m3u.js';
 import { OffersService } from './offers.service.js';
 import { ExternalService } from './external.service.js';
+import { PanelService } from './panel.service.js';
+import { PanelTrialService } from './panel-trial.service.js';
 import { PlayerService } from './player.service.js';
 import { PurchaseService } from './purchase.service.js';
 
@@ -29,12 +31,27 @@ const b64 = (s: string) => Buffer.from(s).toString('base64');
 // ───────── Faux fournisseur local : Xtream Codes + M3U + flux (HLS, film avec Range)
 let provider: Server; let port = 0;
 const hits: string[] = [];
+// Faux panel revendeur (API développeur) : enregistre les créations de ligne ; mode ok | refuse | down
+const panelCalls: URLSearchParams[] = []; let panelMode: 'ok' | 'refuse' | 'down' = 'ok';
 const MOVIE = Buffer.from('0123456789'.repeat(100)); // 1000 octets
 beforeAll(async () => {
   provider = createServer((req, res) => {
     const u = new URL(req.url ?? '/', 'http://x');
     hits.push(u.pathname);
     const json = (o: unknown) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/panel/dev_api.php') {
+      if (u.searchParams.get('api_key') !== 'test-key') return json([{ status: false, message: 'Invalid API key' }]);
+      if (panelMode === 'down') { res.writeHead(503); return void res.end('down'); }
+      const act = `${u.searchParams.get('action')}/${u.searchParams.get('type')}`;
+      if (act === 'packages/list') return json([{ id: '101', name: 'EAGLE_24HOURS', credits: '0', duration: '24', duration_in: 'hours', connections: '1' }, { id: '109', name: 'EAGLE_1 Month', credits: '1', duration: '1', duration_in: 'months', connections: '1' }]);
+      if (act === 'templates/list') return json([{ status: true, id: '1028', title: 'EAGLE_LITE' }]);
+      if (act === 'user/create') {
+        panelCalls.push(u.searchParams);
+        if (panelMode === 'refuse') return json({ status: false, message: 'Not enough credits' });
+        return json({ status: true, message: 'Ajout de ligne réussi', username: XUSER, password: XPASS, url: `http://127.0.0.1:${port}/get.php?username=${XUSER}&password=${XPASS}&type=m3u_plus` });
+      }
+      return json({ status: false, message: 'unknown' });
+    }
     if (u.pathname === '/player_api.php') {
       if (u.searchParams.get('username') !== XUSER || u.searchParams.get('password') !== XPASS) return json({ user_info: { auth: 0 } });
       switch (u.searchParams.get('action')) {
@@ -138,7 +155,7 @@ describe('segments directs : jamais d’identifiant, jamais de clé ni de playli
 });
 
 describe('activation par appareil (Xtream, M3U, relais)', () => {
-  let db: FakeDb; let relay: IptvRelayService; let devices: DeviceService; let connections: ConnectionsService; let activations: ActivationService; let offers: OffersService; let purchases: PurchaseService; let external: ExternalService; let catalog: CatalogService; let player: PlayerService; let ctl: IptvController;
+  let db: FakeDb; let relay: IptvRelayService; let devices: DeviceService; let connections: ConnectionsService; let activations: ActivationService; let offers: OffersService; let purchases: PurchaseService; let external: ExternalService; let catalog: CatalogService; let panelTrial: PanelTrialService; let player: PlayerService; let ctl: IptvController;
   let n = 0;
 
   beforeEach(() => {
@@ -158,6 +175,8 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     catalog = new CatalogService(db as never, connections);
     player = new PlayerService(relay, activations, connections, catalog, devices);
     external = new ExternalService(db as never, devices, connections, activations, catalog);
+    panelTrial = new PanelTrialService(activations, external, new PanelService(), devices);
+    process.env.ELG_API_KEY = 'test-key'; process.env.ELG_API_URL = `http://127.0.0.1:${port}/panel/dev_api.php`; panelMode = 'ok'; panelCalls.length = 0;
     ctl = new IptvController(relay);
   });
 
@@ -712,7 +731,7 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
   // ── Activation par code unique (code affiché sur l'appareil, consommé à l'activation)
   const byCode = (code: string, over: Record<string, unknown> = {}) => ({ ...xt(), device: { activationCode: code }, plan: 'monthly' as const, ...over });
   const syncOf = async (device: { device_id: string }, secret: string) => {
-    const ctlDev = new DeviceController(devices, activations, connections, offers, purchases);
+    const ctlDev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
     return ctlDev.sync({ headers: { 'x-device-id': device.device_id, 'x-device-secret': secret }, ip: '1.2.3.4' } as never) as Promise<Record<string, unknown>>;
   };
 
@@ -810,7 +829,7 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
 
   // ── Bouton « Obtenir mon test gratuit » : éligibilité décidée par le serveur
   it('F1. Test gratuit en un clic : éligibilité, activation, chaînes visibles, code du revendeur intact, essai remplaçable par le revendeur', async () => {
-    const dev = new DeviceController(devices, activations, connections, offers, purchases);
+    const dev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
     const hdr = (d: { device_id: string }, secret: string) => ({ headers: { 'x-device-id': d.device_id, 'x-device-secret': secret }, ip: '5.6.7.8' } as never);
     const { device, secret } = await newDevice();
     // Rien de configuré : message explicite, pas de bouton
@@ -844,7 +863,7 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
   });
 
   it('F2. Essai déjà utilisé : message « déjà utilisée », plus de bouton, refus serveur ; appareil bloqué refusé', async () => {
-    const dev = new DeviceController(devices, activations, connections, offers, purchases);
+    const dev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
     const hdr = (d: { device_id: string }, secret: string) => ({ headers: { 'x-device-id': d.device_id, 'x-device-secret': secret }, ip: '5.6.7.9' } as never);
     const c = await xtream();
     await activations.saveTrialSettings(ADMIN, { enabled: true, days: 1, connectionId: c.id, bouquetId: null });
@@ -858,5 +877,68 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     expect(db.tables.device_activations!.length).toBe(1);
     const b = await newDevice(); await devices.setBlocked(ADMIN, b.device.id, true);
     expect(((await dev.offersList(hdr(b.device, b.secret))) as { trial: { state: string } }).trial.state).toBe('blocked');
+  });
+
+  // ── Test gratuit fourni par le panel : une ligne de 24 h créée à la demande
+  const panelCfg = { enabled: true, days: 1, connectionId: null, bouquetId: null, source: 'panel' as const, panelPackageId: '101', panelTemplateId: '1028', panelCountry: null };
+  const hdrOf = (d: { device_id: string }, secret: string, ip = '7.7.7.7') => ({ headers: { 'x-device-id': d.device_id, 'x-device-secret': secret }, ip } as never);
+
+  it('G1. Clic « Obtenir mon test gratuit » : ligne de 24 h créée au panel, chiffrée, activée, chaînes visibles, code revendeur intact, une seule ligne par appareil', async () => {
+    const dev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
+    const { device, secret } = await newDevice();
+    expect(((await dev.offersList(hdrOf(device, secret))) as { trial: { state: string } }).trial.state).toBe('not_configured');
+    await activations.saveTrialSettings(ADMIN, panelCfg);
+    expect(((await dev.offersList(hdrOf(device, secret))) as { trial: { state: string; offered: boolean } }).trial).toMatchObject({ state: 'available', offered: true });   // le bouton s'affiche
+    expect(panelCalls.length).toBe(0);                                                            // consulter l'offre ne crée rien chez le panel
+    const r = await dev.trial(hdrOf(device, secret)) as { status: string; entitled: boolean; trialStarted: boolean; activationCode: string; secondsLeft: number };
+    expect(r).toMatchObject({ status: 'trial_active', entitled: true, trialStarted: true });
+    expect(r.secondsLeft).toBeGreaterThan(86_400 - 60); expect(r.secondsLeft).toBeLessThanOrEqual(86_400);
+    expect(panelCalls.length).toBe(1);
+    expect(panelCalls[0]!.get('package_id')).toBe('101'); expect(panelCalls[0]!.get('template_id')).toBe('1028');
+    expect(db.tables.device_activations![0]).toMatchObject({ kind: 'trial', source: 'trial_auto', connection_id: null });
+    expect(await connections.list()).toEqual([]);                                                 // pas de connexion permanente
+    expect(db.tables.payments ?? []).toEqual([]);
+    const ent = await activations.entitlementFor((await devices.byId(device.id))!, new Date());
+    expect((await catalog.categories(ent.connectionId!, 'live', null)).length).toBeGreaterThan(0);
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    const ext = db.tables.external_playlists![0]!;
+    expect(String(ext.secret_enc)).not.toContain(XPASS); expect(String(ext.secret_enc).length).toBeGreaterThan(40);
+    const dump = JSON.stringify([db.tables, r]);
+    expect(dump).not.toContain(XPASS); expect(dump).not.toContain('test-key');                     // ni mot de passe ni clé API
+    expect(r.activationCode).toBe(device.activation_code); expect(db.tables.retired_activation_codes ?? []).toEqual([]);   // code du revendeur intact
+    // un second clic ne crée pas une seconde ligne
+    const again = await dev.trial(hdrOf(device, secret)) as { trialStarted: boolean };
+    expect(again.trialStarted).toBe(false); expect(panelCalls.length).toBe(1);
+  });
+
+  it('G2. Panel en échec : message clair, aucun test consommé, rien d’enregistré ; le client peut réessayer ; double clic = une seule ligne', async () => {
+    const dev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
+    await activations.saveTrialSettings(ADMIN, panelCfg);
+    const { device, secret } = await newDevice();
+    for (const mode of ['refuse', 'down'] as const) {
+      panelMode = mode;
+      const r = await dev.trial(hdrOf(device, secret)) as { trialStarted: boolean; trialDenied: { reason: string; message: string } };
+      expect(r.trialStarted).toBe(false); expect(r.trialDenied.reason).toBe('panel_error'); expect(r.trialDenied.message).not.toContain('test-key');
+    }
+    expect(db.tables.device_activations ?? []).toEqual([]); expect(db.tables.external_playlists ?? []).toEqual([]);
+    expect(((await dev.offersList(hdrOf(device, secret))) as { trial: { state: string } }).trial.state).toBe('available');   // toujours éligible
+    panelMode = 'ok'; panelCalls.length = 0;
+    const both = await Promise.all([dev.trial(hdrOf(device, secret)), dev.trial(hdrOf(device, secret))]) as { trialStarted: boolean }[];
+    expect(both.filter((x) => x.trialStarted).length).toBe(1); expect(panelCalls.length).toBe(1);
+    expect(db.tables.device_activations!.length).toBe(1);
+  });
+
+  it('G3. Clé API absente côté serveur : configuration refusée, état « non configuré » (pas de bouton) ; packages listés sans exposer la clé', async () => {
+    const panel = new PanelService();
+    expect((await panel.packages()).find((p) => p.id === '101')).toMatchObject({ name: 'EAGLE_24HOURS', credits: 0 });
+    expect((await panel.templates())[0]).toMatchObject({ id: '1028', title: 'EAGLE_LITE' });
+    await activations.saveTrialSettings(ADMIN, panelCfg);
+    delete process.env.ELG_API_KEY;
+    const { device, secret } = await newDevice();
+    const dev = new DeviceController(devices, activations, connections, offers, purchases, panelTrial);
+    expect(((await dev.offersList(hdrOf(device, secret))) as { trial: { state: string; offered: boolean } }).trial).toMatchObject({ state: 'not_configured', offered: false });
+    await expect(activations.saveTrialSettings(ADMIN, panelCfg)).rejects.toThrow(/clé API/);
+    await expect(panel.packages()).rejects.toThrow(/pas configuré/);
+    process.env.ELG_API_KEY = 'test-key';
   });
 });

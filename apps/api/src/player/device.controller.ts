@@ -6,6 +6,7 @@ import { ActivationService } from './activation.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { DeviceService, type DeviceRow } from './device.service.js';
 import { OffersService } from './offers.service.js';
+import { PanelTrialService } from './panel-trial.service.js';
 import { PurchaseService } from './purchase.service.js';
 import { paymentsMode } from '../config/flags.js';
 
@@ -15,7 +16,7 @@ const registerBody = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_-]{8,64}
 /** Identité et synchronisation de l'appareil. L'appareil s'authentifie avec X-Device-Id + X-Device-Secret : pas de compte client nécessaire. */
 @Controller('device')
 export class DeviceController {
-  constructor(private readonly devices: DeviceService, private readonly activations: ActivationService, private readonly connections: ConnectionsService, private readonly offers: OffersService, private readonly purchases: PurchaseService) {}
+  constructor(private readonly devices: DeviceService, private readonly activations: ActivationService, private readonly connections: ConnectionsService, private readonly offers: OffersService, private readonly purchases: PurchaseService, private readonly panelTrial: PanelTrialService) {}
 
   /** Première ouverture : renvoie la clé secrète (UNE seule fois) et le code d'activation à donner au revendeur. */
   @Public() @Throttle({ default: { limit: 10, ttl: 60_000 } }) @Post('register')
@@ -33,7 +34,8 @@ export class DeviceController {
   @Public() @Throttle({ default: { limit: 10, ttl: 60_000 } }) @Post('trial')
   async trial(@Req() req: R) {
     const d = await this.devices.require(req.headers, req.ip ?? null);
-    const r = await this.activations.startTrial(d, req.ip ?? null);
+    const st = await this.activations.trialStatus(d, req.ip ?? null);
+    const r = st.panel && st.state === 'available' ? await this.panelTrial.start(d, req.ip ?? null) : await this.activations.startTrial(d, req.ip ?? null);
     return { ...(await this.view(d)), trialStarted: r.started, trialDenied: r.denied ?? null };
   }
 

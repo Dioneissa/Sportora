@@ -69,3 +69,9 @@ Le code court affiché dans l'onglet IPTV (`XXXX-XXXX`, 8 caractères tirés au 
 - **Appareil** : tant qu'une activation est en cours le code n'est plus renvoyé ni affiché ; après expiration/révocation l'appareil reçoit un NOUVEAU code.
 - **Historique** : événement `code_used` avec le code masqué (`****-JZJC`) ; jamais le code complet.
 - Les autres parcours (test automatique, paiement, connexions enregistrées, activation par Device ID/MAC) ne consomment pas le code. Migration `0013`.
+
+### Test gratuit fourni par le panel (ELG)
+Réglage « Offres IPTV → Test gratuit automatique → Source : Panel ». À chaque « Obtenir mon test gratuit » éligible, le serveur appelle l'API développeur du panel (`action=user&type=create`, package et modèle choisis dans l'admin, ex. package « EAGLE_24HOURS », 0 crédit), vérifie la ligne reçue, la chiffre dans `external_playlists` et active l'appareil (`source = trial_auto`, `kind = trial`). Le code d'activation du revendeur n'est pas touché.
+- Configuration serveur : `ELG_API_KEY` (obligatoire, jamais exposée), `ELG_API_URL` (facultative, défaut `http://api.elg-26.com/api/dev_api.php`). Sans clé, l'écran affiche « test non configuré » (pas de bouton).
+- Garanties : une seule ligne par appareil (états `used`/`active`, verrou anti double clic) ; en cas de refus/panne du panel, aucun test n'est consommé et l'appareil peut réessayer ; la clé n'est ni journalisée ni renvoyée.
+- Limite : l'API du panel est en HTTP et la clé voyage en paramètre d'URL (contrainte du panel). Une ligne créée chez le panel mais inutilisable côté SPORTORA est tracée (`trial_failed`) pour suppression manuelle dans le panel.

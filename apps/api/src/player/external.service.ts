@@ -22,7 +22,7 @@ export interface ExternalActivateInput extends ExternalSource {
 export class ExternalService {
   constructor(private readonly db: SupabaseService, private readonly devices: DeviceService, private readonly connections: ConnectionsService, private readonly activations: ActivationService, private readonly catalog: CatalogService) {}
 
-  private audit(actor: string, action: string, id: string, meta: Record<string, unknown>) {
+  private audit(actor: string | null, action: string, id: string, meta: Record<string, unknown>) {
     return this.db.admin.from('audit_logs').insert({ actor_id: actor, action, entity: 'external_playlists', entity_id: id, meta });
   }
 
@@ -33,7 +33,7 @@ export class ExternalService {
   }
 
   /** Valide, chiffre et enregistre la playlist ; renvoie son identifiant. Rien n'est enregistré si le fournisseur ne répond pas correctement. */
-  private async store(actor: string, src: ExternalSource, now: Date): Promise<{ id: string; host: string | null }> {
+  private async store(actor: string | null, src: ExternalSource, now: Date): Promise<{ id: string; host: string | null }> {
     if (src.confirmSourceAuthorized !== true) throw new BadRequestException('Confirmez que cette playlist est une source autorisée');
     const { secrets, host } = this.connections.buildSecrets(src as ConnectionInput);
     const probe = await this.connections.probe(secrets);
@@ -47,10 +47,29 @@ export class ExternalService {
     await this.audit(actor, 'create', id, { kind: secrets.kind, host }); // jamais d'identifiant ni d'URL complète
     return { id, host };
   }
-  private async wipe(actor: string, id: string, why: string, now: Date) {
+  private async wipe(actor: string | null, id: string, why: string, now: Date) {
     await this.db.admin.from('external_playlists').update({ secret_enc: '', wiped_at: now.toISOString() }).eq('id', id);
     this.catalog.clear(id);
     await this.audit(actor, 'wipe', id, { why });
+  }
+
+  /**
+   * Test automatique par le panel : la ligne vient d'être créée chez NOTRE revendeur (source autorisée par construction).
+   * Elle est vérifiée, chiffrée dans l'espace dédié et rattachée à l'appareil comme essai. Xtream d'abord, puis M3U si Xtream ne répond pas.
+   */
+  async provisionTrial(deviceUuid: string, line: { username: string; password: string; url: string | null }, o: { days: number; ipHash: string | null }, now: Date) {
+    const tries: ExternalSource[] = [];
+    if (line.url) { try { tries.push({ kind: 'xtream', server: new URL(line.url).origin, username: line.username, password: line.password, label: 'Test automatique', confirmSourceAuthorized: true }); } catch { /* url illisible : M3U seulement */ } }
+    if (line.url) tries.push({ kind: 'm3u', url: line.url, label: 'Test automatique', confirmSourceAuthorized: true });
+    let stored: { id: string } | null = null, last: unknown;
+    for (const t of tries) { try { stored = await this.store(null, t, now); break; } catch (e) { last = e; } }
+    if (!stored) throw last instanceof Error ? last : new BadRequestException('Ligne de test inutilisable');
+    try {
+      await this.activations.activateExternal(null, { source: 'trial_auto', ipHash: o.ipHash, deviceUuid, externalPlaylistId: stored.id, kind: 'trial', days: o.days, note: 'Test automatique (panel)' }, now);
+    } catch (e) {
+      await this.db.admin.from('external_playlists').delete().eq('id', stored.id);
+      throw e;
+    }
   }
 
   /** Association à un appareil (Device ID, code court ou MAC : un seul suffit) puis attribution du test ou de l'abonnement. */

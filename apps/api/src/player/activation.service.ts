@@ -1,3 +1,4 @@
+import { panelConfigured } from './panel.service.js';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { ConnectionsService } from './connections.service.js';
@@ -17,15 +18,19 @@ export interface DeviceEntitlement {
   status: DeviceStatus; entitled: boolean; message: string; activation: ActivationRow | null;
   connectionId: string | null; bouquetId: string | null; maxDevices: number; kind: ActivationKind | null; startsAt: string | null; endsAt: string | null;
 }
-export interface DeviceTrialSettings { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap: number; offerId: string | null }
+export interface DeviceTrialSettings { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap: number; offerId: string | null;
+  /** connection : connexion/offre déjà enregistrée ; panel : une ligne de test neuve est créée chez le panel à chaque demande. */
+  source: 'connection' | 'panel'; panelPackageId: string | null; panelTemplateId: string | null; panelCountry: string | null }
 export type TrialState = 'available' | 'active' | 'used' | 'not_new' | 'blocked' | 'ip_limit' | 'not_configured';
-export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit';
+export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit' | 'panel_error' | 'busy';
 const TRIAL_TEXT: Record<TrialDenialReason, string> = {
   blocked: 'Cet appareil est bloqué. Contactez votre revendeur.',
   disabled: "L'essai gratuit n'est pas proposé pour le moment.",
   no_connection: "L'essai gratuit n'est pas disponible pour le moment.",
   already_had_trial: "L'essai gratuit a déjà été utilisé sur cet appareil.",
   not_new: "Cet appareil a déjà eu un abonnement : l'essai gratuit est réservé aux nouveaux appareils.",
+  panel_error: "Le test n'a pas pu être créé pour le moment. Réessayez dans quelques minutes.",
+  busy: 'Votre test est en cours de création. Patientez quelques secondes puis actualisez.',
   ip_limit: "Trop d'essais ont été activés depuis ce réseau aujourd'hui. Réessayez plus tard ou abonnez-vous.",
 };
 export interface ActivateInput {
@@ -68,11 +73,19 @@ export class ActivationService {
       connectionId: typeof v.connection_id === 'string' ? v.connection_id : null, bouquetId: typeof v.bouquet_id === 'string' ? v.bouquet_id : null,
       ipDailyCap: Number.isInteger(cap) && cap >= 1 && cap <= 1000 ? cap : 5,
       offerId: typeof v.offer_id === 'string' ? v.offer_id : null,
+      source: v.source === 'panel' ? 'panel' : 'connection',
+      panelPackageId: typeof v.panel_package_id === 'string' && /^\d{1,9}$/.test(v.panel_package_id) ? v.panel_package_id : null,
+      panelTemplateId: typeof v.panel_template_id === 'string' && /^\d{1,9}$/.test(v.panel_template_id) ? v.panel_template_id : null,
+      panelCountry: typeof v.panel_country === 'string' && /^([A-Z]{2}|ALL)$/.test(v.panel_country) ? v.panel_country : null,
     };
   }
-  async saveTrialSettings(actor: string, p: { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap?: number; offerId?: string | null }) {
+  async saveTrialSettings(actor: string, p: { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap?: number; offerId?: string | null;
+    source?: 'connection' | 'panel'; panelPackageId?: string | null; panelTemplateId?: string | null; panelCountry?: string | null }) {
     if (p.enabled) {
-      if (p.offerId) {
+      if (p.source === 'panel') {
+        if (!panelConfigured()) throw new BadRequestException("Le panel n'est pas configuré sur le serveur (clé API absente)");
+        if (!p.panelPackageId || !/^\d{1,9}$/.test(p.panelPackageId)) throw new BadRequestException("Choisissez le package de test du panel");
+      } else if (p.offerId) {
         const o = await this.offers.byId(p.offerId);
         if (!o || o.kind !== 'trial' || !o.is_active) throw new BadRequestException("Choisissez une offre d'essai active");
         if (!(await this.offers.resolve(o))) throw new BadRequestException("L'offre d'essai n'a pas de connexion active");
@@ -81,7 +94,8 @@ export class ActivationService {
         if (!c || !c.is_active) throw new BadRequestException("Choisissez une offre d'essai ou une connexion active");
       }
     }
-    const value = { enabled: p.enabled, days: p.days, connection_id: p.connectionId, bouquet_id: p.bouquetId, ip_daily_cap: p.ipDailyCap ?? 5, offer_id: p.offerId ?? null };
+    const value = { enabled: p.enabled, days: p.days, connection_id: p.connectionId, bouquet_id: p.bouquetId, ip_daily_cap: p.ipDailyCap ?? 5, offer_id: p.offerId ?? null,
+      source: p.source === 'panel' ? 'panel' : 'connection', panel_package_id: p.source === 'panel' ? p.panelPackageId ?? null : null, panel_template_id: p.source === 'panel' ? p.panelTemplateId || null : null, panel_country: p.source === 'panel' ? p.panelCountry || null : null };
     await this.db.admin.from('app_settings').upsert({ key: 'device_trial', value, updated_by: actor, updated_at: new Date().toISOString() }, { onConflict: 'key' } as never);
     await this.db.admin.from('audit_logs').insert({ actor_id: actor, action: 'update', entity: 'app_settings', entity_id: 'device_trial', meta: value });
     return this.trialSettings();
@@ -130,14 +144,16 @@ export class ActivationService {
    * Éligibilité de l'appareil à l'essai gratuit, décidée par le serveur : available | active | used | not_new | blocked | ip_limit | not_configured.
    * `plan` n'est renseigné que si l'essai peut réellement être créé (connexion et bouquet configurés).
    */
-  async trialStatus(device: DeviceRow | null, ip: string | null, now = new Date()): Promise<{ state: TrialState; message: string | null; days: number; plan: Awaited<ReturnType<ActivationService['trialPlan']>>; reason?: TrialDenialReason }> {
+  async trialStatus(device: DeviceRow | null, ip: string | null, now = new Date()): Promise<{ state: TrialState; message: string | null; days: number; plan: Awaited<ReturnType<ActivationService['trialPlan']>>; reason?: TrialDenialReason; panel?: { packageId: string; templateId: string | null; country: string | null } | null }> {
     const s = await this.trialSettings();
-    const plan = s.enabled ? await this.trialPlan(s) : null;
+    const panel = s.enabled && s.source === 'panel' && panelConfigured() && s.panelPackageId ? { packageId: s.panelPackageId, templateId: s.panelTemplateId, country: s.panelCountry } : null;
+    // Source « panel » : le test est une ligne créée à la demande ; `plan` est un simple marqueur (aucune connexion à lire).
+    const plan = panel ? { connectionId: '', bouquetId: null, days: s.days, maxDevices: 1, offerId: null } : s.enabled && s.source === 'panel' ? null : s.enabled ? await this.trialPlan(s) : null;
     const days = plan?.days ?? s.days;
     const no = (state: TrialState, reason: TrialDenialReason) => ({ state, message: TRIAL_TEXT[reason], days, plan: null, reason });
     if (!s.enabled) return no('not_configured', 'disabled');
     if (!plan) return no('not_configured', 'no_connection');
-    if (!device) return { state: 'available', message: null, days, plan };
+    if (!device) return { state: 'available', message: null, days, plan, panel };
     if (device.status === 'blocked') return no('blocked', 'blocked');
     if ((await this.entitlementFor(device, now)).entitled) return { state: 'active', message: null, days, plan: null };
     // Historique : un appareil n'a droit qu'à un essai, et seulement s'il n'a jamais eu d'abonnement.
@@ -154,7 +170,7 @@ export class ActivationService {
       const { data } = await this.db.admin.from('device_activations').select('id').eq('ip_hash', ipHash).gte('created_at', new Date(now.getTime() - 86_400_000).toISOString()).limit(s.ipDailyCap + 1);
       if ((data ?? []).length >= s.ipDailyCap) return no('ip_limit', 'ip_limit');
     }
-    return { state: 'available', message: null, days, plan };
+    return { state: 'available', message: null, days, plan, panel };
   }
 
   /** « Obtenir mon test gratuit » : vérifie l'éligibilité, puis crée et active l'essai de l'appareil sur le champ (une seule fois par appareil). Ne touche jamais au code d'activation du revendeur. */
@@ -162,6 +178,7 @@ export class ActivationService {
     const t = await this.trialStatus(device, ip, now);
     const ent = await this.entitlementFor(device, now);
     if (t.state === 'active') return { started: false, entitlement: ent }; // déjà actif : rien à faire
+    if (t.panel && t.plan) return { started: false, denied: { reason: 'panel_error', message: TRIAL_TEXT.panel_error }, entitlement: ent };   // la création de ligne passe par PanelTrialService
     if (!t.plan) return { started: false, denied: { reason: t.reason ?? 'disabled', message: t.message ?? TRIAL_TEXT.disabled }, entitlement: ent };
     const plan = t.plan, ipHash = this.devices.hashIp(ip);
     const { startsAt, endsAt } = computePeriod('trial', { trialDays: plan.days }, now);
@@ -210,7 +227,7 @@ export class ActivationService {
 
   // ───────── activation directe d'une playlist externe (troisième parcours, indépendant des deux autres)
   /** Active un appareil avec une playlist externe déjà stockée (chiffrée) dans `external_playlists`. Mêmes règles d'appareil que l'activation manuelle. */
-  async activateExternal(actor: string, i: { deviceUuid: string; externalPlaylistId: string; kind: ActivationKind; startsAt?: Date; endsAt?: Date; days?: number; maxDevices?: number; note?: string | null; bouquetId?: string | null }, now = new Date()): Promise<DeviceEntitlement> {
+  async activateExternal(actor: string | null, i: { source?: 'external' | 'trial_auto'; ipHash?: string | null; deviceUuid: string; externalPlaylistId: string; kind: ActivationKind; startsAt?: Date; endsAt?: Date; days?: number; maxDevices?: number; note?: string | null; bouquetId?: string | null }, now = new Date()): Promise<DeviceEntitlement> {
     const device = await this.devices.byId(i.deviceUuid);
     if (!device) throw new NotFoundException('Appareil introuvable');
     if (device.status === 'blocked') throw new BadRequestException('Cet appareil est bloqué');
@@ -221,7 +238,7 @@ export class ActivationService {
     let period: { startsAt: Date; endsAt: Date };
     try { period = computePeriod(i.kind, { startsAt: i.startsAt, endsAt: i.endsAt, days: i.days, trialDays: i.days }, now); } catch (e) { throw new BadRequestException((e as Error).message); }
     if (cur.activation) await this.unlinkAll(cur.activation.id, now, actor, 'remplacée par une activation directe');
-    const a = await this.create(device, { connectionId: null, externalPlaylistId: i.externalPlaylistId, bouquetId: i.bouquetId ?? null, kind: i.kind, startsAt: period.startsAt, endsAt: period.endsAt, maxDevices: i.maxDevices ?? 1, note: i.note, createdBy: actor, source: 'external', action: 'activate_external' }, now);
+    const a = await this.create(device, { connectionId: null, externalPlaylistId: i.externalPlaylistId, bouquetId: i.bouquetId ?? null, kind: i.kind, startsAt: period.startsAt, endsAt: period.endsAt, maxDevices: i.maxDevices ?? 1, note: i.note, createdBy: actor, ipHash: i.ipHash ?? null, source: i.source ?? 'external', action: i.source === 'trial_auto' ? 'trial' : 'activate_external' }, now);
     if (!a) throw new BadRequestException('Activation impossible : cet appareil est déjà rattaché à une autre activation');
     return this.entitlementFor(device, now);
   }

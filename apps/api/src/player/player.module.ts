@@ -6,6 +6,8 @@ import { CatalogService } from './catalog.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { ExternalAdminController } from './external-admin.controller.js';
 import { ExternalService } from './external.service.js';
+import { PanelService } from './panel.service.js';
+import { PanelTrialService } from './panel-trial.service.js';
 import { DeviceController } from './device.controller.js';
 import { DeviceService } from './device.service.js';
 import { OffersService } from './offers.service.js';
@@ -18,7 +20,7 @@ import { PurchaseService } from './purchase.service.js';
 @Module({
   imports: [IptvModule],
   controllers: [DeviceController, PlayerController, ActivationAdminController, ExternalAdminController],
-  providers: [DeviceService, ConnectionsService, OffersService, ActivationService, PurchaseService, ExternalService, CatalogService, PlayerService],
+  providers: [DeviceService, ConnectionsService, OffersService, ActivationService, PurchaseService, ExternalService, PanelService, PanelTrialService, CatalogService, PlayerService],
   exports: [DeviceService, ActivationService, OffersService],
 })
 export class PlayerModule {}
