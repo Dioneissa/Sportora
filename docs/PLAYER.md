@@ -1,0 +1,43 @@
+# Lecteur IPTV et activation par appareil
+
+Migration `0010_device_activations.sql` (**fichier écrit ; à appliquer à Supabase**). Code : `apps/api/src/player/`. Tests : `player.spec.ts` (24 tests, dont les 10 scénarios obligatoires).
+
+## Principe
+SPORTORA est un **lecteur IPTV** (Xtream Codes et M3U). L'administrateur attache à un **appareil** une **connexion** (Xtream ou M3U) et une durée ; l'appareil reçoit alors automatiquement chaînes, catégories, films, séries et programme TV selon ce que la source fournit. Aucune référence de licence SPORTORA n'est exigée pour ces sources ; les restrictions de pays sont **facultatives** (vide = aucune). Les tables et données historiques (modules de droits par chaîne) sont conservées, rien n'est supprimé.
+
+## Appareil
+- Première ouverture : l'application génère un Device ID, le serveur renvoie une **clé secrète une seule fois** (seule son empreinte SHA-256 est stockée) et un **code d'activation** `XXXX-XXXX` à donner au revendeur. Authentification : `X-Device-Id` + `X-Device-Secret`.
+- **Adresse MAC** : renseignée par l'administrateur seulement si réellement connue. Elle n'est jamais lue ni inventée (les systèmes récents la masquent) ; « Non disponible » sinon.
+- L'activation ne dépend d'**aucun compte client**.
+
+## Statuts (calculés à chaque requête, horloge du serveur ; aucune tâche planifiée)
+`new` · `scheduled` · `trial_active` · `trial_expired` · `subscription_active` · `subscription_expired` · `suspended` · `revoked` · `blocked`.
+
+## Actions d'administration (toutes historisées dans `activation_events`)
+Activer (test, mensuel 30 j, trimestriel 90 j, annuel 365 j, durée personnalisée) · prolonger · renouveler (repart de la fin actuelle) · suspendre · réactiver · révoquer · transférer vers un nouvel appareil · lier/délier un appareil (`max_devices`). Un appareil n'a qu'une activation vivante (index unique).
+
+## Test automatique
+Réglages `app_settings.device_trial` (désactivé par défaut) : durée, connexion, bouquet, plafond souple par IP (empreinte salée). « Obtenir mon test » = un clic, un seul test par appareil, refusé si l'appareil a déjà eu un abonnement. L'administrateur peut aussi attribuer un test ou un abonnement directement.
+
+## Connexions et sécurité
+- Identifiants Xtream et URL M3U (ou fichier M3U importé) : chiffrés **AES-256-GCM** côté serveur (clé `IPTV_SECRET_KEY`, liée à l'id de la connexion), jamais renvoyés par l'API, jamais journalisés (`redact`), jamais dans l'application.
+- La création exige la case « source autorisée » (enregistrée avec l'administrateur et l'heure). Protection SSRF sur toute requête sortante.
+- L'application reçoit uniquement une **URL de lecture temporaire** signée (HMAC) ; expiration, suspension, révocation et transfert sont revérifiés à chaque rafraîchissement de playlist (cache 5 s) : un jeton déjà émis ne survit pas à la coupure.
+
+## Architecture de lecture : comparatif
+| Option | Principe | Avantages | Limites / coût |
+|---|---|---|---|
+| A. Tout par notre serveur | playlists et segments relayés | identifiants protégés, contrôle total, coupure immédiate | bande passante ≈ 0,9 Go/h/spectateur à 2 Mb/s (1,8 Go/h à 4 Mb/s) à payer |
+| B. Tout direct (URL fournisseur dans l'app) | le client appelle le panel | coût serveur nul | **identifiants exposés au client** : refusé |
+| **C. Hybride (retenu)** | playlists toujours par le serveur ; segments directs seulement si https, sans identifiant dans l'URL, hors playlist imbriquée (`delivery = auto`) ; sinon relayés | identifiants jamais exposés, trafic réduit quand c'est sûr | la plupart des panels Xtream sont en http : ils restent relayés (le mobile refuse le http clair par défaut) |
+
+Films/épisodes : route `m/:token/:name` avec passage des `Range` (avance rapide). M3U et navigateur web : relais complet.
+
+## Coûts d'infrastructure (estimations, **à vérifier** auprès des hébergeurs)
+Le plan gratuit Render ne convient pas à de la vidéo relayée (mise en veille, bande passante limitée). Pour le relais prévoir un **VPS avec trafic illimité ou très large**. Ordre de grandeur de la bande passante : 100 spectateurs simultanés × 2 Mb/s ≈ 200 Mb/s ≈ 90 Go/h ; 1 000 × 2 Mb/s ≈ 900 Go/h. Supabase gratuit suffit au début (les catalogues ne sont pas copiés en base, seulement gardés 10 min en mémoire).
+
+## Limites assumées
+- Pas de service push : synchronisation à l'ouverture, au retour au premier plan et en reprise espacée (20 s à 5 min) tant que le serveur est injoignable.
+- Clé de l'appareil en `SharedPreferences` (non chiffré) ; un coffre sécurisé du système serait préférable.
+- EPG : Xtream (`get_short_epg`) seulement ; EPG XMLTV d'un M3U non lu → « Non disponible ».
+- Les droits d'appareil ne sont pas fusionnés avec le catalogue historique par compte (chaînes TV sous licence) : deux parcours distincts.

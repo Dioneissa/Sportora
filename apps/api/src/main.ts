@@ -22,6 +22,7 @@ async function bootstrap() {
   const prod = env.NODE_ENV === 'production';
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.disable('x-powered-by');
+  app.useBodyParser('json', { limit: '10mb' }); // import d'une playlist M3U depuis l'administration (taille bornée côté service)
   if (env.TRUST_PROXY > 0) app.set('trust proxy', env.TRUST_PROXY);
   app.use(securityHeaders(prod));
   const origins = env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);

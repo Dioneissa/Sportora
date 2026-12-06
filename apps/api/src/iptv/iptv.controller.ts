@@ -4,7 +4,8 @@ import type { Response } from 'express';
 import { Readable } from 'node:stream';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
-import { looksLikePlaylist, rewritePlaylist } from './relay.js';
+import { canGoDirect, looksLikePlaylist, rewritePlaylist } from './relay.js';
+import type { PlaybackClaims } from './playback-token.js';
 
 const PLAYLIST_TYPE = 'application/vnd.apple.mpegurl';
 const MAX_PLAYLIST_BYTES = 2_000_000;
@@ -28,7 +29,7 @@ export class IptvController {
     const claims = v.claims;
     const start = await this.relay.resolve(claims); // revérifie droits, chaîne et source avant tout envoi
     if (!start) this.deny(res);
-    return this.serve(res, token, claims.sid, start);
+    return this.serve(res, token, claims.sid, start, undefined, await this.ctx(claims));
   }
 
   /**
@@ -63,7 +64,7 @@ export class IptvController {
     const base = new URL('.', start);
     const target = new URL(parts.map(encodeURIComponent).join('/'), base);
     if (target.origin !== base.origin || !target.href.startsWith(base.href)) this.deny(res);
-    return this.serve(res, token, v.claims.sid, target.href, range);
+    return this.serve(res, token, v.claims.sid, target.href, range, await this.ctx(v.claims));
   }
 
   /** Playlists secondaires et segments : l'adresse amont est chiffrée dans l'URL et liée à la session. */
@@ -74,10 +75,30 @@ export class IptvController {
     if (!v.ok) this.deny(res);
     let upstream: string;
     try { upstream = this.relay.decryptUpstream(blob, v.claims.sid); } catch { this.deny(res); }
-    return this.serve(res, token, v.claims.sid, upstream, range);
+    const ctx = await this.ctx(v.claims);
+    if (v.claims.cn && !ctx) this.deny(res); // connexion d'appareil : accès retiré depuis l'émission du jeton
+    return this.serve(res, token, v.claims.sid, upstream, range, ctx);
   }
 
-  private async serve(res: Response, token: string, sid: string, url: string, range?: string) {
+  /** Film ou direct continu d'une connexion d'appareil : flux relayé tel quel (lecture par morceaux prise en charge), accès revérifié à chaque requête. */
+  @Public() @SkipThrottle() @Get('m/:token/:name')
+  async media(@Param('token') token: string, @Headers('range') range: string | undefined, @Res() res: Response) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok || !v.claims.cn) this.deny(res);
+    const start = await this.relay.resolve(v.claims);
+    if (!start) this.deny(res);
+    return this.serve(res, token, v.claims.sid, start, range, await this.ctx(v.claims));
+  }
+
+  /** Contexte d'une connexion d'appareil (identifiants à ne jamais laisser sortir, segments directs permis). */
+  private async ctx(claims: PlaybackClaims): Promise<{ direct: boolean; secrets: string[] } | undefined> {
+    if (!claims.cn) return undefined;
+    const c = await this.relay.contextFor(claims);
+    return c ? { direct: c.direct, secrets: c.secrets } : undefined;
+  }
+
+  private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: { direct: boolean; secrets: string[] }) {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
     try { up = await this.relay.fetchUpstream(url, range); } catch { res.status(502).end(); return; }
@@ -91,7 +112,8 @@ export class IptvController {
       const text = buf.toString('utf8');
       if (looksLikePlaylist(ctype, up.finalUrl, text.slice(0, 16))) {
         // URL relatives au point d'entrée : …/play/<jeton>/index.m3u8 et …/seg/<jeton>/<blob> partagent le même préfixe /iptv/.
-        const body = rewritePlaylist(text, up.finalUrl, (abs) => `../../seg/${token}/${this.relay.encryptUpstream(abs, sid)}`);
+        const body = rewritePlaylist(text, up.finalUrl, (abs, kind) =>
+          ctx?.direct && kind === 'media' && canGoDirect(abs, ctx.secrets, this.relay.allowCleartextDirect) ? abs : `../../seg/${token}/${this.relay.encryptUpstream(abs, sid)}`);
         res.status(200).setHeader('Content-Type', PLAYLIST_TYPE).send(body);
         return;
       }

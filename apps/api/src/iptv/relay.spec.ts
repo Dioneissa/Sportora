@@ -105,7 +105,7 @@ describe('relais de lecture (faux fournisseur local)', () => {
     const { svc, ctl } = setup([goodRight], [src('s1', { kind: 'panel', url: null })], { line: true });
     const res = fakeRes(); await ctl.play(tokenOf(link(svc, 's1')), asRes(res));
     const body = String(res.body);
-    expect(res.code).toBe(200); expect(body).not.toContain(USER); expect(body).not.toContain(PASS); expect(body).not.toContain('42');
+    expect(res.code).toBe(200); expect(body).not.toContain(USER); expect(body).not.toContain(PASS); expect(body).not.toMatch(/42\.m3u8|\/42(?![A-Za-z0-9_-])/);
   });
 
   it('un segment se relaie via son blob chiffré ; un blob ne sert qu’à sa session', async () => {

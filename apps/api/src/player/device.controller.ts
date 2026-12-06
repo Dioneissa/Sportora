@@ -1,0 +1,51 @@
+import { BadRequestException, Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { z } from 'zod';
+import { Public } from '../auth/roles.js';
+import { ActivationService } from './activation.service.js';
+import { ConnectionsService } from './connections.service.js';
+import { DeviceService, type DeviceRow } from './device.service.js';
+
+type R = { headers: Record<string, string | string[] | undefined>; ip?: string };
+const registerBody = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/), name: z.string().trim().max(80).optional(), platform: z.string().trim().max(40).optional(), mac: z.string().max(40).optional() });
+
+/** Identité et synchronisation de l'appareil. L'appareil s'authentifie avec X-Device-Id + X-Device-Secret : pas de compte client nécessaire. */
+@Controller('device')
+export class DeviceController {
+  constructor(private readonly devices: DeviceService, private readonly activations: ActivationService, private readonly connections: ConnectionsService) {}
+
+  /** Première ouverture : renvoie la clé secrète (UNE seule fois) et le code d'activation à donner au revendeur. */
+  @Public() @Throttle({ default: { limit: 10, ttl: 60_000 } }) @Post('register')
+  async register(@Body() raw: unknown, @Req() req: R) {
+    const p = registerBody.safeParse(raw); if (!p.success) throw new BadRequestException('Paramètres invalides');
+    const { device, secret } = await this.devices.register(p.data, req.ip ?? null);
+    return { deviceId: device.device_id, deviceSecret: secret, activationCode: device.activation_code };
+  }
+
+  /** Appelé à l'ouverture, au retour au premier plan et au retour de connexion : état réel de l'accès (horloge du serveur). */
+  @Public() @Get('sync')
+  async sync(@Req() req: R) { return this.view(await this.devices.require(req.headers, req.ip ?? null)); }
+
+  /** « Obtenir mon test » : crée et active l'essai de l'appareil immédiatement s'il y a droit (une seule fois). */
+  @Public() @Throttle({ default: { limit: 10, ttl: 60_000 } }) @Post('trial')
+  async trial(@Req() req: R) {
+    const d = await this.devices.require(req.headers, req.ip ?? null);
+    const r = await this.activations.startTrial(d, req.ip ?? null);
+    return { ...(await this.view(d)), trialStarted: r.started, trialDenied: r.denied ?? null };
+  }
+
+  private async view(d: DeviceRow) {
+    const now = new Date();
+    const e = await this.activations.entitlementFor(d, now);
+    const offer = await this.activations.trialOffer();
+    const left = e.endsAt ? Math.max(0, Math.round((Date.parse(e.endsAt) - now.getTime()) / 1000)) : null;
+    const conn = e.connectionId ? await this.connections.get(e.connectionId) : null;
+    return {
+      status: e.status, entitled: e.entitled, kind: e.kind, startsAt: e.startsAt, endsAt: e.endsAt, secondsLeft: e.entitled ? left : null,
+      message: e.message, serverTime: now.toISOString(), activationCode: d.activation_code, deviceName: d.name,
+      // Aucune information sur la connexion hors type et nom d'affichage : jamais d'adresse ni d'identifiant.
+      connection: conn ? { kind: conn.kind, name: conn.name } : null,
+      trial: { offered: offer.offered && (e.status === 'new'), days: offer.days },
+    };
+  }
+}

@@ -67,12 +67,25 @@ export function looksLikePlaylist(contentType: string | null, url: string, head:
 }
 
 /** Réécrit toutes les URI (lignes de média et attributs URI="…") : le lecteur ne voit jamais une adresse du panel. */
-export function rewritePlaylist(text: string, base: string, wrap: (absoluteUrl: string) => string): string {
+export function rewritePlaylist(text: string, base: string, wrap: (absoluteUrl: string, kind: 'uri' | 'media') => string): string {
   const abs = (u: string) => new URL(u, base).href;
   return text.split(/\r?\n/).map((line) => {
     const t = line.trim();
     if (t === '') return line;
-    if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_m, u: string) => `URI="${wrap(abs(u))}"`);
-    return wrap(abs(t));
+    if (t.startsWith('#')) return line.replace(/URI="([^"]+)"/g, (_m, u: string) => `URI="${wrap(abs(u), 'uri')}"`);
+    return wrap(abs(t), 'media');
   }).join('\n');
+}
+
+/** Un segment peut-il être servi directement par le fournisseur au lecteur ? Jamais s'il contient un identifiant, ni une playlist imbriquée,
+ *  ni une clé ; en HTTP clair seulement si le déploiement l'autorise (les applications mobiles refusent le HTTP clair par défaut). */
+export function canGoDirect(abs: string, secrets: string[], allowCleartext: boolean): boolean {
+  let u: URL;
+  try { u = new URL(abs); } catch { return false; }
+  if (u.username || u.password) return false;
+  if (u.protocol === 'http:' && !allowCleartext) return false;
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  if (/\.m3u8?(\?|$)/i.test(u.pathname + u.search)) return false;
+  const flat = decodeURIComponent(abs.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+  return !secrets.some((s) => s.length >= 3 && (abs.includes(s) || flat.includes(s) || abs.includes(encodeURIComponent(s))));
 }

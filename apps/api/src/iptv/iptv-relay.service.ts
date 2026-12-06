@@ -16,6 +16,10 @@ export const CHANNEL_SELECT = 'id,name,external_id,is_active,is_demo,requires_pl
   + 'sources:channel_sources(id,kind,protocol,priority,is_active,requires_plan,drm_scheme,url),'
   + 'rights:iptv_channel_rights(source_id,allowed_countries,blocked_countries,valid_from,valid_until,license_reference)';
 
+/** Lecture d'un contenu d'une connexion IPTV d'appareil : URL amont (jamais exposée), identifiants à surveiller, segments directs autorisés ou non. */
+export interface ConnectionPlayback { url: string; secrets: string[]; direct: boolean }
+export type ConnectionResolver = (claims: PlaybackClaims) => Promise<ConnectionPlayback | null>;
+
 const MAX_HOPS = 4;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 const RECHECK_MS = 30_000;
@@ -32,6 +36,10 @@ export class IptvRelayService {
   readonly allowDemo: boolean;
   private readonly recheck = new Map<string, { at: number; url: string | null }>();
   private warned = false;
+  private connResolver?: ConnectionResolver;
+  /** Délai de revérification de l'accès d'un appareil (activation, durée, suspension) : court, car c'est lui qui coupe l'accès à l'expiration. */
+  connRecheckMs = 5_000;
+  private readonly connCache = new Map<string, { at: number; v: ConnectionPlayback | null }>();
 
   constructor(private readonly db: SupabaseService, @Optional() private readonly accessSvc?: AccessService) {
     try { this.cfg = relayConfigFromEnv(); } catch (e) { this.cfg = null; this.log.error(`Configuration IPTV invalide : ${(e as Error).message}`); }
@@ -74,8 +82,29 @@ export class IptvRelayService {
 
   verify(token: string) { return this.cfg ? verifyPlayback(token, this.cfg.hmacSecret) : ({ ok: false, reason: 'malformed' } as const); }
 
+  registerConnectionResolver(r: ConnectionResolver) { this.connResolver = r; }
+  get allowCleartextDirect() { return process.env.IPTV_DIRECT_CLEARTEXT === 'on'; }
+
+  /** Émet un jeton de lecture signé (durée limitée). */
+  mintToken(c: Omit<PlaybackClaims, 'sid' | 'exp'>, ttlSeconds?: number): string {
+    return signPlayback({ ...c, sid: randomUUID(), exp: Math.floor(Date.now() / 1000) + (ttlSeconds ?? this.cfg!.ttlSeconds) }, this.cfg!.hmacSecret);
+  }
+
+  /** Contexte de lecture d'une connexion d'appareil (cache 30 s) : activation, durée et suspension sont revérifiées à chaque rafraîchissement. */
+  async contextFor(claims: PlaybackClaims): Promise<ConnectionPlayback | null> {
+    if (!claims.cn || !this.connResolver) return null;
+    const key = `${claims.sub}:${claims.cn}:${claims.it}:${claims.cc ?? ''}`;
+    const hit = this.connCache.get(key);
+    if (hit && Date.now() - hit.at < this.connRecheckMs) return hit.v;
+    const v = await this.connResolver(claims);
+    if (this.connCache.size > 2000) this.connCache.clear();
+    this.connCache.set(key, { at: Date.now(), v });
+    return v;
+  }
+
   /** Les droits ont pu être retirés depuis l'émission du jeton : revérification (cache 30 s) à chaque lecture de playlist. */
   async resolve(claims: PlaybackClaims): Promise<string | null> {
+    if (claims.cn) return (await this.contextFor(claims))?.url ?? null;
     const key = `${claims.sub}:${claims.ch}:${claims.src ?? ''}:${claims.cc ?? ''}`;
     const hit = this.recheck.get(key);
     if (hit && Date.now() - hit.at < RECHECK_MS) return hit.url;
@@ -108,7 +137,12 @@ export class IptvRelayService {
     let cur = url;
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
       await assertPublicHttpUrl(cur, this.allowPrivate || this.isLineHost(cur));
-      const res = await fetch(cur, { redirect: 'manual', signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS), headers: { 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20', ...(range ? { Range: range } : {}) } });
+      // Le délai ne vaut que jusqu'aux en-têtes : un film ou un direct continu ne doit pas être coupé au bout de 15 s.
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), UPSTREAM_TIMEOUT_MS);
+      let res: Response;
+      try { res = await fetch(cur, { redirect: 'manual', signal: ctl.signal, headers: { 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20', ...(range ? { Range: range } : {}) } }); }
+      finally { clearTimeout(timer); }
       if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { cur = new URL(res.headers.get('location')!, cur).href; await res.body?.cancel(); continue; }
       return { res, finalUrl: cur };
     }

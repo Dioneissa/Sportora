@@ -48,3 +48,6 @@ L'abonnement n'est activé que par `activateFromPayment`, après confirmation **
 
 ## Pas encore fait
 Côté administration (fait) : page « Essai et offres » (`/acces` : activer l'essai, durée, offre, plafond IP, chaînes par offre) et page « Clients et statuts » (`/clients` : statut et dates, activation manuelle avec motif, essai accordé, suspension). Côté application (fait) : bandeau « Essai gratuit : X jours restants », « Votre essai est terminé » + « S'abonner maintenant », carte « Mon accès » dans Profil (statut, offre, début, fin), le tout lu depuis `GET /v1/me/access`. Statuts « paiement en attente » : fenêtre fixée à 24 h.
+
+## Lecteur IPTV par appareil
+L'activation par appareil (Xtream/M3U, code d'activation, test automatique, bouquets) est décrite dans [PLAYER.md](PLAYER.md). Classement des modules : **utiles et conservés** — essai/abonnements de compte, passerelle d'accès, relais sécurisé, chaînes TV ; **non obligatoires pour une source de connexion IPTV** — références de licence par chaîne et par source (conservées, restrictions facultatives).

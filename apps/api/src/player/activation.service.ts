@@ -1,0 +1,289 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { SupabaseService } from '../supabase/supabase.service.js';
+import { ConnectionsService } from './connections.service.js';
+import { computePeriod, DEVICE_STATUS_TEXT, deviceState, type ActivationKind, type DeviceStatus } from './device-rules.js';
+import { DeviceService, type DeviceRow } from './device.service.js';
+
+export interface ActivationRow {
+  id: string; connection_id: string; bouquet_id: string | null; kind: ActivationKind; starts_at: string; ends_at: string; status: 'active' | 'suspended' | 'revoked';
+  max_devices: number; note: string | null; ip_hash: string | null; created_by: string | null; created_at: string; updated_at: string;
+}
+const ACT_COLS = 'id,connection_id,bouquet_id,kind,starts_at,ends_at,status,max_devices,note,ip_hash,created_by,created_at,updated_at';
+
+export interface DeviceEntitlement {
+  status: DeviceStatus; entitled: boolean; message: string; activation: ActivationRow | null;
+  connectionId: string | null; bouquetId: string | null; maxDevices: number; kind: ActivationKind | null; startsAt: string | null; endsAt: string | null;
+}
+export interface DeviceTrialSettings { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap: number }
+export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit';
+const TRIAL_TEXT: Record<TrialDenialReason, string> = {
+  blocked: 'Cet appareil est bloqué. Contactez votre revendeur.',
+  disabled: "L'essai gratuit n'est pas proposé pour le moment.",
+  no_connection: "L'essai gratuit n'est pas disponible pour le moment.",
+  already_had_trial: "L'essai gratuit a déjà été utilisé sur cet appareil.",
+  not_new: "Cet appareil a déjà eu un abonnement : l'essai gratuit est réservé aux nouveaux appareils.",
+  ip_limit: "Trop d'essais ont été activés depuis ce réseau aujourd'hui. Réessayez plus tard ou abonnez-vous.",
+};
+export interface ActivateInput {
+  deviceUuid: string; connectionId: string; bouquetId?: string | null; kind: ActivationKind; startsAt?: Date; endsAt?: Date; days?: number; maxDevices?: number; note?: string | null;
+}
+
+/** Activations d'appareils : test et abonnements, durée, bouquet, connexion, appareils rattachés, historique. Le statut est calculé à la lecture, jamais stocké. */
+@Injectable()
+export class ActivationService {
+  constructor(private readonly db: SupabaseService, private readonly devices: DeviceService, private readonly connections: ConnectionsService) {}
+
+  // ───────── lecture
+  private async liveActivation(deviceUuid: string): Promise<ActivationRow | null> {
+    const { data: m } = await this.db.admin.from('activation_devices').select('activation_id').eq('device_uuid', deviceUuid).is('unlinked_at', null).limit(1);
+    const id = (m as { activation_id: string }[] | null)?.[0]?.activation_id;
+    if (!id) return null;
+    const { data } = await this.db.admin.from('device_activations').select(ACT_COLS).eq('id', id).maybeSingle();
+    return (data as unknown as ActivationRow | null) ?? null;
+  }
+
+  /** Droits réels d'un appareil à cet instant : activation, durée, suspension, blocage. */
+  async entitlementFor(device: Pick<DeviceRow, 'id' | 'status'>, now = new Date()): Promise<DeviceEntitlement> {
+    const a = await this.liveActivation(device.id);
+    const st = device.status === 'blocked' ? { status: 'blocked' as DeviceStatus, entitled: false } : deviceState(a, now);
+    const usable = !!a && st.entitled;
+    return {
+      ...st, message: DEVICE_STATUS_TEXT[st.status], activation: a,
+      connectionId: usable ? a!.connection_id : null, bouquetId: usable ? a!.bouquet_id : null, maxDevices: a?.max_devices ?? 1,
+      kind: a?.kind ?? null, startsAt: a?.starts_at ?? null, endsAt: a?.ends_at ?? null,
+    };
+  }
+
+  // ───────── essai automatique d'un appareil
+  async trialSettings(): Promise<DeviceTrialSettings> {
+    const { data } = await this.db.admin.from('app_settings').select('value').eq('key', 'device_trial').maybeSingle();
+    const v = ((data as { value?: Record<string, unknown> } | null)?.value ?? {}) as Record<string, unknown>;
+    const days = Number(v.days), cap = Number(v.ip_daily_cap);
+    return {
+      enabled: v.enabled === true, days: Number.isFinite(days) && days >= 1 && days <= 90 ? Math.floor(days) : 1,
+      connectionId: typeof v.connection_id === 'string' ? v.connection_id : null, bouquetId: typeof v.bouquet_id === 'string' ? v.bouquet_id : null,
+      ipDailyCap: Number.isInteger(cap) && cap >= 1 && cap <= 1000 ? cap : 5,
+    };
+  }
+  async saveTrialSettings(actor: string, p: { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap?: number }) {
+    if (p.enabled) {
+      const c = p.connectionId ? await this.connections.get(p.connectionId) : null;
+      if (!c || !c.is_active) throw new BadRequestException("Choisissez une connexion active pour l'essai");
+    }
+    const value = { enabled: p.enabled, days: p.days, connection_id: p.connectionId, bouquet_id: p.bouquetId, ip_daily_cap: p.ipDailyCap ?? 5 };
+    await this.db.admin.from('app_settings').upsert({ key: 'device_trial', value, updated_by: actor, updated_at: new Date().toISOString() }, { onConflict: 'key' } as never);
+    await this.db.admin.from('audit_logs').insert({ actor_id: actor, action: 'update', entity: 'app_settings', entity_id: 'device_trial', meta: value });
+    return this.trialSettings();
+  }
+  async trialOffer(): Promise<{ offered: boolean; days: number }> {
+    const s = await this.trialSettings();
+    if (!s.enabled || !s.connectionId) return { offered: false, days: s.days };
+    const c = await this.connections.get(s.connectionId);
+    return { offered: !!c?.is_active, days: s.days };
+  }
+
+  /** « Obtenir mon test » : crée et active l'essai de l'appareil sur le champ, une seule fois par appareil. */
+  async startTrial(device: DeviceRow, ip: string | null, now = new Date()): Promise<{ started: boolean; denied?: { reason: TrialDenialReason; message: string }; entitlement: DeviceEntitlement }> {
+    const ent = await this.entitlementFor(device, now);
+    const deny = (reason: TrialDenialReason) => ({ started: false, denied: { reason, message: TRIAL_TEXT[reason] }, entitlement: ent });
+    if (device.status === 'blocked') return deny('blocked');
+    if (ent.entitled) return { started: false, entitlement: ent }; // déjà actif : rien à faire
+    const s = await this.trialSettings();
+    if (!s.enabled) return deny('disabled');
+    const conn = s.connectionId ? await this.connections.get(s.connectionId) : null;
+    if (!conn?.is_active) return deny('no_connection');
+    // Historique : un appareil n'a droit qu'à un essai, et seulement s'il n'a jamais eu d'abonnement.
+    const { data: past } = await this.db.admin.from('activation_devices').select('activation_id').eq('device_uuid', device.id);
+    const ids = ((past ?? []) as { activation_id: string }[]).map((r) => r.activation_id);
+    if (ids.length > 0) {
+      const { data: acts } = await this.db.admin.from('device_activations').select('id,kind').in('id', ids);
+      const kinds = ((acts ?? []) as { kind: string }[]).map((a) => a.kind);
+      if (kinds.includes('trial')) return deny('already_had_trial');
+      if (kinds.length > 0) return deny('not_new');
+    }
+    const ipHash = this.devices.hashIp(ip);
+    if (ipHash) {
+      const { data } = await this.db.admin.from('device_activations').select('id').eq('ip_hash', ipHash).gte('created_at', new Date(now.getTime() - 86_400_000).toISOString()).limit(s.ipDailyCap + 1);
+      if ((data ?? []).length >= s.ipDailyCap) return deny('ip_limit');
+    }
+    const { startsAt, endsAt } = computePeriod('trial', { trialDays: s.days }, now);
+    const { data: act, error } = await this.db.admin.from('device_activations').insert({
+      connection_id: conn.id, bouquet_id: s.bouquetId, kind: 'trial', starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString(), max_devices: 1, ip_hash: ipHash, created_at: now.toISOString(),
+    }).select(ACT_COLS).maybeSingle();
+    if (error || !act) return { started: false, entitlement: ent };
+    const a = act as unknown as ActivationRow;
+    const link = await this.db.admin.from('activation_devices').insert({ activation_id: a.id, device_uuid: device.id, linked_at: now.toISOString() });
+    if (link.error) { // course : une autre demande a gagné ; on retire l'activation orpheline
+      await this.db.admin.from('device_activations').delete().eq('id', a.id);
+      return { started: false, entitlement: await this.entitlementFor(device, now) };
+    }
+    await this.devices.event(a.id, device.id, 'trial', null, { days: s.days, endsAt: a.ends_at });
+    return { started: true, entitlement: await this.entitlementFor(device, now) };
+  }
+
+  // ───────── actions de l'administrateur (toutes historisées)
+  private async act(id: string): Promise<ActivationRow> {
+    const { data } = await this.db.admin.from('device_activations').select(ACT_COLS).eq('id', id).maybeSingle();
+    if (!data) throw new NotFoundException('Activation introuvable');
+    return data as unknown as ActivationRow;
+  }
+  private async members(activationId: string): Promise<{ device_uuid: string }[]> {
+    const { data } = await this.db.admin.from('activation_devices').select('device_uuid').eq('activation_id', activationId).is('unlinked_at', null);
+    return (data ?? []) as { device_uuid: string }[];
+  }
+  private async touch(id: string, patch: Record<string, unknown>, now: Date) {
+    await this.db.admin.from('device_activations').update({ ...patch, updated_at: now.toISOString() }).eq('id', id);
+  }
+  private async unlinkAll(activationId: string, now: Date, actor: string, why: string) {
+    for (const m of await this.members(activationId)) {
+      await this.db.admin.from('activation_devices').update({ unlinked_at: now.toISOString() }).eq('activation_id', activationId).eq('device_uuid', m.device_uuid).is('unlinked_at', null);
+      await this.devices.event(activationId, m.device_uuid, 'unlink', actor, { why });
+    }
+  }
+
+  /** Nouvelle activation pour un appareil. Refusée si l'appareil a déjà une activation en cours (utilisez Prolonger/Renouveler). */
+  async activate(actor: string, i: ActivateInput, now = new Date()): Promise<DeviceEntitlement> {
+    const device = await this.devices.byId(i.deviceUuid);
+    if (!device) throw new NotFoundException('Appareil introuvable');
+    if (device.status === 'blocked') throw new BadRequestException('Cet appareil est bloqué');
+    const conn = await this.connections.get(i.connectionId);
+    if (!conn) throw new BadRequestException('Connexion introuvable');
+    if (!conn.is_active) throw new BadRequestException("Cette connexion est désactivée");
+    if (i.bouquetId) { const { data } = await this.db.admin.from('bouquets').select('id').eq('id', i.bouquetId).maybeSingle(); if (!data) throw new BadRequestException('Bouquet introuvable'); }
+    const cur = await this.entitlementFor(device, now);
+    if (cur.activation && (cur.status === 'trial_active' || cur.status === 'subscription_active' || cur.status === 'suspended' || cur.status === 'scheduled')) {
+      throw new BadRequestException("Cet appareil a déjà une activation en cours : prolongez-la, renouvelez-la ou révoquez-la d'abord");
+    }
+    let period: { startsAt: Date; endsAt: Date };
+    try { period = computePeriod(i.kind, { startsAt: i.startsAt, endsAt: i.endsAt, days: i.days, trialDays: i.days }, now); } catch (e) { throw new BadRequestException((e as Error).message); }
+    if (cur.activation) await this.unlinkAll(cur.activation.id, now, actor, 'remplacée par une nouvelle activation'); // activation terminée : on la détache
+    const { data, error } = await this.db.admin.from('device_activations').insert({
+      connection_id: i.connectionId, bouquet_id: i.bouquetId ?? null, kind: i.kind, starts_at: period.startsAt.toISOString(), ends_at: period.endsAt.toISOString(),
+      max_devices: i.maxDevices ?? 1, note: i.note?.slice(0, 300) ?? null, created_by: actor, created_at: now.toISOString(),
+    }).select(ACT_COLS).maybeSingle();
+    if (error || !data) throw new BadRequestException('Activation impossible');
+    const a = data as unknown as ActivationRow;
+    const link = await this.db.admin.from('activation_devices').insert({ activation_id: a.id, device_uuid: device.id, linked_at: now.toISOString() });
+    if (link.error) { await this.db.admin.from('device_activations').delete().eq('id', a.id); throw new BadRequestException("Cet appareil est déjà rattaché à une autre activation"); }
+    await this.devices.event(a.id, device.id, 'activate', actor, { kind: i.kind, endsAt: a.ends_at, bouquetId: i.bouquetId ?? null, maxDevices: a.max_devices });
+    return this.entitlementFor(device, now);
+  }
+
+  /** Prolonger : ajoute des jours à partir de la fin actuelle (aucun jour perdu) ou à partir de maintenant si l'activation est terminée. */
+  async extend(actor: string, id: string, p: { days?: number; endsAt?: Date }, now = new Date()) {
+    const a = await this.act(id);
+    if (a.status === 'revoked') throw new BadRequestException('Activation révoquée');
+    const base = Math.max(now.getTime(), Date.parse(a.ends_at));
+    const ends = p.endsAt ?? (p.days && p.days > 0 ? new Date(base + p.days * 86_400_000) : null);
+    if (!ends || ends.getTime() <= Date.parse(a.starts_at)) throw new BadRequestException('Durée ou date de fin invalide');
+    await this.touch(id, { ends_at: ends.toISOString() }, now);
+    await this.devices.event(id, null, 'extend', actor, { from: a.ends_at, to: ends.toISOString() });
+    return this.act(id);
+  }
+
+  /** Renouveler : nouvelle période (mensuel, trimestriel, annuel, personnalisé) à la suite de l'actuelle ; réactive les droits. */
+  async renew(actor: string, id: string, p: { kind: Exclude<ActivationKind, 'trial'>; days?: number }, now = new Date()) {
+    const a = await this.act(id);
+    if (a.status === 'revoked') throw new BadRequestException('Activation révoquée : créez une nouvelle activation');
+    const expired = Date.parse(a.ends_at) <= now.getTime();
+    const startsAt = expired ? now : new Date(a.starts_at);
+    let ends: Date;
+    try { ({ endsAt: ends } = computePeriod(p.kind, { startsAt: new Date(Math.max(now.getTime(), Date.parse(a.ends_at))), days: p.days }, now)); } catch (e) { throw new BadRequestException((e as Error).message); }
+    await this.touch(id, { kind: p.kind, status: 'active', starts_at: startsAt.toISOString(), ends_at: ends.toISOString() }, now);
+    await this.devices.event(id, null, 'renew', actor, { kind: p.kind, from: a.ends_at, to: ends.toISOString() });
+    return this.act(id);
+  }
+  async suspend(actor: string, id: string, reason: string | undefined, now = new Date()) {
+    const a = await this.act(id);
+    if (a.status !== 'active') throw new BadRequestException("Seule une activation active peut être suspendue");
+    await this.touch(id, { status: 'suspended' }, now);
+    await this.devices.event(id, null, 'suspend', actor, { reason: reason ?? null });
+    return this.act(id);
+  }
+  async reactivate(actor: string, id: string, now = new Date()) {
+    const a = await this.act(id);
+    if (a.status !== 'suspended') throw new BadRequestException("Seule une activation suspendue peut être réactivée");
+    await this.touch(id, { status: 'active' }, now);
+    await this.devices.event(id, null, 'reactivate', actor, {});
+    return this.act(id);
+  }
+  /** Révoquer : retire l'activation et détache tous ses appareils (irréversible ; l'historique est conservé). */
+  async revoke(actor: string, id: string, reason: string | undefined, now = new Date()) {
+    const a = await this.act(id);
+    if (a.status === 'revoked') return a;
+    await this.touch(id, { status: 'revoked' }, now);
+    await this.unlinkAll(id, now, actor, 'révocation');
+    await this.devices.event(id, null, 'revoke', actor, { reason: reason ?? null });
+    return this.act(id);
+  }
+
+  /** Rattache un appareil de plus à l'activation, dans la limite d'appareils autorisés. */
+  async link(actor: string, activationId: string, deviceUuid: string, now = new Date()) {
+    const a = await this.act(activationId);
+    if (a.status === 'revoked') throw new BadRequestException('Activation révoquée');
+    const device = await this.devices.byId(deviceUuid);
+    if (!device || device.status === 'blocked') throw new BadRequestException('Appareil introuvable ou bloqué');
+    if ((await this.members(activationId)).length >= a.max_devices) throw new BadRequestException(`Limite de ${a.max_devices} appareil(s) atteinte pour cette activation`);
+    const r = await this.db.admin.from('activation_devices').insert({ activation_id: activationId, device_uuid: deviceUuid, linked_at: now.toISOString() });
+    if (r.error) throw new BadRequestException("Cet appareil est déjà rattaché à une activation : détachez-le d'abord");
+    await this.devices.event(activationId, deviceUuid, 'link', actor, {});
+  }
+  async unlink(actor: string, activationId: string, deviceUuid: string, now = new Date()) {
+    await this.db.admin.from('activation_devices').update({ unlinked_at: now.toISOString() }).eq('activation_id', activationId).eq('device_uuid', deviceUuid).is('unlinked_at', null);
+    await this.devices.event(activationId, deviceUuid, 'unlink', actor, { why: 'manuel' });
+  }
+  /** Transfert vers un nouvel appareil (validé par l'administrateur) : l'ancien perd l'accès immédiatement. */
+  async transfer(actor: string, activationId: string, fromDeviceUuid: string, toDeviceUuid: string, now = new Date()) {
+    const a = await this.act(activationId);
+    if (a.status === 'revoked') throw new BadRequestException('Activation révoquée');
+    if (fromDeviceUuid === toDeviceUuid) throw new BadRequestException('Choisissez un autre appareil');
+    if (!(await this.members(activationId)).some((m) => m.device_uuid === fromDeviceUuid)) throw new BadRequestException("L'ancien appareil n'est pas rattaché à cette activation");
+    const to = await this.devices.byId(toDeviceUuid);
+    if (!to || to.status === 'blocked') throw new BadRequestException('Nouvel appareil introuvable ou bloqué');
+    const cur = await this.entitlementFor(to, now);
+    if (cur.activation && cur.status !== 'trial_expired' && cur.status !== 'subscription_expired' && cur.status !== 'revoked') throw new BadRequestException('Le nouvel appareil a déjà une activation en cours');
+    if (cur.activation) await this.unlinkAll(cur.activation.id, now, actor, 'remplacée par un transfert');
+    await this.db.admin.from('activation_devices').update({ unlinked_at: now.toISOString() }).eq('activation_id', activationId).eq('device_uuid', fromDeviceUuid).is('unlinked_at', null);
+    const r = await this.db.admin.from('activation_devices').insert({ activation_id: activationId, device_uuid: toDeviceUuid, linked_at: now.toISOString() });
+    if (r.error) throw new BadRequestException('Transfert impossible : le nouvel appareil est déjà rattaché');
+    await this.devices.event(activationId, fromDeviceUuid, 'transfer', actor, { to: toDeviceUuid });
+    await this.devices.event(activationId, toDeviceUuid, 'transfer', actor, { from: fromDeviceUuid });
+  }
+  async edit(actor: string, id: string, p: { connectionId?: string; bouquetId?: string | null; maxDevices?: number; note?: string | null }, now = new Date()) {
+    const a = await this.act(id);
+    const patch: Record<string, unknown> = {};
+    if (p.connectionId && p.connectionId !== a.connection_id) { const c = await this.connections.get(p.connectionId); if (!c?.is_active) throw new BadRequestException('Connexion introuvable ou désactivée'); patch.connection_id = p.connectionId; }
+    if (p.bouquetId !== undefined) patch.bouquet_id = p.bouquetId;
+    if (p.maxDevices !== undefined) { if ((await this.members(id)).length > p.maxDevices) throw new BadRequestException('Plus d\'appareils rattachés que la nouvelle limite'); patch.max_devices = p.maxDevices; }
+    if (p.note !== undefined) patch.note = p.note?.slice(0, 300) ?? null;
+    if (Object.keys(patch).length) { await this.touch(id, patch, now); await this.devices.event(id, null, 'edit', actor, { fields: Object.keys(patch) }); }
+    return this.act(id);
+  }
+
+  // ───────── fiche administrateur
+  async history(deviceUuid: string, limit = 100) {
+    const { data } = await this.db.admin.from('activation_events').select('id,activation_id,device_uuid,action,actor,detail,created_at').eq('device_uuid', deviceUuid).order('created_at', { ascending: false }).limit(limit);
+    return data ?? [];
+  }
+  async activationHistory(activationId: string, limit = 100) {
+    const { data } = await this.db.admin.from('activation_events').select('id,activation_id,device_uuid,action,actor,detail,created_at').eq('activation_id', activationId).order('created_at', { ascending: false }).limit(limit);
+    return data ?? [];
+  }
+
+  /** Vue sûre d'un appareil pour l'administration : jamais la clé, l'empreinte ni les identifiants de la connexion. */
+  async adminView(device: DeviceRow, now = new Date()) {
+    const e = await this.entitlementFor(device, now);
+    const a = e.activation;
+    const conn = a ? await this.connections.get(a.connection_id) : null;
+    const members = a ? await this.members(a.id) : [];
+    return {
+      device: { id: device.id, deviceId: device.device_id, activationCode: device.activation_code, mac: device.mac_address, name: device.name, platform: device.platform, status: device.status, firstSeenAt: device.first_seen_at, lastSeenAt: device.last_seen_at, lastIpKnown: !!device.last_ip_hash },
+      access: { status: e.status, entitled: e.entitled, message: e.message },
+      activation: a ? { id: a.id, kind: a.kind, status: a.status, startsAt: a.starts_at, endsAt: a.ends_at, maxDevices: a.max_devices, deviceCount: members.length, bouquetId: a.bouquet_id, note: a.note, connection: conn ? { id: conn.id, name: conn.name, kind: conn.kind, host: conn.host_hint } : null } : null,
+    };
+  }
+  async adminList(q: string, now = new Date()) {
+    const rows = await this.devices.search(q, 100);
+    return Promise.all(rows.map((d) => this.adminView(d, now)));
+  }
+}

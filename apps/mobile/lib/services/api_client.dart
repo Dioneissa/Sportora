@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:http/http.dart' as http;
 import '../models/access.dart';
 import '../models/models.dart';
+import '../models/player.dart';
 import '../models/tv.dart';
 
 class ApiException implements Exception {
@@ -25,6 +26,9 @@ class ApiClient {
   final TokenProvider _token;
   /// Identifiant anonyme de cet appareil (limite d'appareils Premium).
   final String? deviceId;
+  /// Clé secrète de l'appareil (reçue une fois à l'enregistrement) : prouve que la requête vient bien de cet appareil.
+  String? deviceSecret;
+  String get platformName => defaultTargetPlatform.name;
 
   ApiClient({required this.baseUrl, http.Client? client, TokenProvider? token, this.deviceId})
       : _http = client ?? http.Client(),
@@ -38,13 +42,13 @@ class ApiClient {
     final t = _token();
     try {
       final req = http.Request(method, uri)
-        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, 'X-Device-Platform': defaultTargetPlatform.name, if (body != null) 'Content-Type': 'application/json'});
+        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, 'X-Device-Secret': ?deviceSecret, 'X-Device-Platform': defaultTargetPlatform.name, if (body != null) 'Content-Type': 'application/json'});
       if (body != null) req.body = jsonEncode(body);
       final res = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 15)));
       if (res.statusCode == 200 || res.statusCode == 201) return jsonDecode(utf8.decode(res.bodyBytes));
       // Messages métier explicites (limite d'appareils, paiement indisponible…) ; sinon message générique.
       String? msg, reason; bool? loggedIn;
-      if ({400, 403, 404, 503}.contains(res.statusCode)) {
+      if ({400, 403, 404, 409, 503}.contains(res.statusCode)) {
         try {
           final m = jsonDecode(utf8.decode(res.bodyBytes));
           if (m is Map && m['message'] is String) msg = m['message'] as String;
@@ -60,6 +64,38 @@ class ApiClient {
     } catch (_) {
       throw ApiException('Impossible de joindre le serveur');
     }
+  }
+
+  // ---------- Lecteur IPTV (appareil activé) ----------
+  Future<({String secret, String? code})> deviceRegister({String? platform}) async {
+    final r = Map<String, dynamic>.from(await _send('POST', '/device/register', null, {'deviceId': deviceId, 'platform': ?platform}) as Map);
+    return (secret: r['deviceSecret'] as String, code: r['activationCode'] as String?);
+  }
+
+  Future<DeviceAccess> deviceSync() async => DeviceAccess.fromJson(Map<String, dynamic>.from(await _get('/device/sync') as Map));
+
+  Future<DeviceAccess> deviceTrial() async => DeviceAccess.fromJson(Map<String, dynamic>.from(await _send('POST', '/device/trial', null, {}) as Map));
+
+  Future<List<PlayerCategory>> playerCategories(String type) async =>
+      ((await _get('/player/categories', {'type': type})) as List).map((e) => PlayerCategory.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+
+  Future<PlayerPage> playerItems(String type, {String? category, String? q, int page = 1}) async =>
+      PlayerPage.fromJson(Map<String, dynamic>.from(await _get('/player/items', {'type': type, 'page': '$page', 'pageSize': '60', 'category': ?category, if (q != null && q.trim().isNotEmpty) 'q': q.trim()}) as Map));
+
+  Future<PlayerSeries> playerSeries(String id) async => PlayerSeries.fromJson(Map<String, dynamic>.from(await _get('/player/series/$id') as Map));
+
+  /// Programme TV ; liste vide si le fournisseur n'en donne pas (jamais inventé).
+  Future<List<EpgProgram>> playerEpg(String streamId) async {
+    final r = Map<String, dynamic>.from(await _get('/player/epg/$streamId') as Map);
+    if (r['available'] != true) return const [];
+    DateTime? d(Object? v) => v is String ? DateTime.tryParse(v)?.toLocal() : null;
+    return ((r['programs'] ?? const []) as List).map((e) { final m = Map<String, dynamic>.from(e as Map); return EpgProgram(title: (m['title'] ?? '') as String, description: m['description'] as String?, start: d(m['start']), end: d(m['end'])); }).toList();
+  }
+
+  /// URL de lecture temporaire fournie par le serveur (jamais d'identifiants du fournisseur côté application).
+  Future<PlayStart> playerPlay(String type, String id, {String? seriesId}) async {
+    final r = Map<String, dynamic>.from(await _send('POST', '/player/play', null, {'type': type, 'id': id, 'seriesId': ?seriesId}) as Map);
+    return PlayStart(r['playUrl'] as String, (r['protocol'] ?? 'hls') as String);
   }
 
   Future<List<Sport>> sports() async =>

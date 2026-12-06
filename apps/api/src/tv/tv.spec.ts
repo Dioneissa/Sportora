@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluateChannel, type ChannelRow } from '../iptv/channel-access.js';
 import { IptvRelayService } from '../iptv/iptv-relay.service.js';
 import { SecretBox } from '../iptv/secret-box.js';
@@ -63,7 +63,11 @@ describe('évaluation d’une chaîne (moteur de droits)', () => {
 describe('module Chaînes TV', () => {
   let db: FakeDb; let tv: TvService; let relay: IptvRelayService; const authorizeDevice = vi.fn();
 
+  // L'horloge réelle est figée sur NOW : sans cela, les fenêtres « en direct » dépendent de l'heure d'exécution.
+  afterEach(() => { vi.useRealTimers(); });
+
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(NOW);
     process.env.IPTV_ENABLED = 'on'; process.env.IPTV_SECRET_KEY = KEY; process.env.ALLOW_DEMO_CHANNELS = 'on';
     for (const k of ['IPTV_LINE_DNS', 'IPTV_LINE_PORT', 'IPTV_LINE_USERNAME', 'IPTV_LINE_PASSWORD']) delete process.env[k];
     authorizeDevice.mockReset();

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import '../models/access.dart';
 import '../services/api_client.dart';
 import '../widgets/access_banner.dart';
+import '../device_session.dart';
 import 'channels_screen.dart';
+import 'iptv_screen.dart';
 import 'explore_screen.dart';
 import 'favorites_screen.dart';
 import 'home_screen.dart';
@@ -12,7 +14,8 @@ import 'profile_screen.dart';
 /// Navigation principale : Accueil, Explorer, Chaînes, Favoris, Profil. Seul l'onglet actif est construit.
 class AppShell extends StatefulWidget {
   final ApiClient api;
-  const AppShell({super.key, required this.api});
+  final DeviceSession? session;
+  const AppShell({super.key, required this.api, this.session});
   @override
   State<AppShell> createState() => _AppShellState();
 }
@@ -42,6 +45,7 @@ class _AppShellState extends State<AppShell> {
     final body = switch (_tab) {
       1 => ExploreScreen(api: widget.api),
       2 => ChannelsScreen(api: widget.api),
+      5 => widget.session == null ? HomeScreen(api: widget.api) : IptvScreen(api: widget.api, session: widget.session!),
       3 => FavoritesScreen(api: widget.api),
       4 => ProfileScreen(api: widget.api),
       _ => HomeScreen(api: widget.api),
@@ -59,6 +63,7 @@ class _AppShellState extends State<AppShell> {
           NavigationDestination(icon: Icon(Icons.live_tv_outlined), selectedIcon: Icon(Icons.live_tv), label: 'Chaînes'),
           NavigationDestination(icon: Icon(Icons.favorite_border), selectedIcon: Icon(Icons.favorite), label: 'Favoris'),
           NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profil'),
+          NavigationDestination(icon: Icon(Icons.smart_display_outlined), selectedIcon: Icon(Icons.smart_display), label: 'IPTV'),
         ],
       ),
       ]),
