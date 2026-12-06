@@ -74,15 +74,26 @@ class _IptvOffersPanelState extends State<IptvOffersPanel> {
           }
           final d = snap.data!;
           final a = widget.session.access;
-          final canTrial = d.trialOffered && (a == null || a.status == 'new');
+          final active = a != null && a.entitled;
+          final st = active ? 'active' : d.trialState;
+          final canTrial = st == 'available';
+          // Message explicite quand le bouton ne peut pas fonctionner : jamais de bouton mort, jamais de silence.
+          final String? trialNote = switch (st) {
+            'used' => "Votre période d'essai a déjà été utilisée. Choisissez un abonnement pour continuer.",
+            'not_configured' => "Le test gratuit n'est pas encore disponible : aucune offre d'essai n'est configurée par l'administrateur.",
+            'available' || 'active' => null,
+            _ => d.trialMessage,
+          };
           return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (canTrial)
               FilledButton.icon(
                 key: const ValueKey('iptv-trial'),
-                icon: _busy ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.play_circle_outline),
-                label: Text(d.trialDays > 0 ? 'Obtenir mon test gratuit (${d.trialDays} ${d.trialDays > 1 ? 'jours' : 'jour'})' : 'Obtenir mon test gratuit'),
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 18), textStyle: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.play_circle_outline),
+                label: Text(d.trialDays > 0 ? 'OBTENIR MON TEST GRATUIT (${d.trialDays} ${d.trialDays > 1 ? 'JOURS' : 'JOUR'})' : 'OBTENIR MON TEST GRATUIT'),
                 onPressed: _busy ? null : _trial,
               ),
+            if (trialNote != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(trialNote, key: const ValueKey('iptv-trial-note'), textAlign: TextAlign.center, style: const TextStyle(color: AppColors.muted))),
             if (_error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_error!, textAlign: TextAlign.center, key: const ValueKey('iptv-error'), style: const TextStyle(color: AppColors.live))),
             if (d.offers.isNotEmpty) ...[
               const SizedBox(height: 14),
@@ -108,7 +119,7 @@ class _IptvOffersPanelState extends State<IptvOffersPanel> {
                   ),
                 ),
             ],
-            if (!canTrial && d.offers.isEmpty && _error == null) const Padding(padding: EdgeInsets.all(12), child: Text('Aucune offre disponible pour le moment.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted))),
+            if (d.offers.isEmpty && !active && st != 'available') const Padding(padding: EdgeInsets.all(12), child: Text('Aucun abonnement disponible pour le moment.', textAlign: TextAlign.center, style: TextStyle(color: AppColors.muted))),
           ]);
         },
       );

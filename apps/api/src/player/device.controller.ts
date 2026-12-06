@@ -39,9 +39,10 @@ export class DeviceController {
 
   /** Offres proposées (publiques) : l'essai gratuit s'il est ouvert, et les abonnements vendables. Aucune adresse ni identifiant de connexion. */
   @Public() @Get('offers')
-  async offersList() {
-    const t = await this.activations.trialOffer();
-    return { paymentsMode: paymentsMode(), trial: { offered: t.offered, days: t.days }, offers: await this.offers.catalogue() };
+  async offersList(@Req() req: R) {
+    const d = await this.devices.authenticate(req.headers, req.ip ?? null);   // facultatif : sans appareil identifié, seule la configuration est décrite
+    const t = await this.activations.trialStatus(d, req.ip ?? null);
+    return { paymentsMode: paymentsMode(), trial: { offered: t.state === 'available', days: t.days, state: t.state, message: t.message }, offers: await this.offers.catalogue() };
   }
 
   /** Choix d'une offre : crée un paiement en attente (prix lu en base). L'accès n'est ouvert qu'après confirmation du paiement. */
@@ -62,18 +63,21 @@ export class DeviceController {
     return { ...(await this.purchases.status(d, id)), access: await this.view(d) };
   }
 
-  private async view(d: DeviceRow) {
+  private async view(d0: DeviceRow) {
     const now = new Date();
-    const e = await this.activations.entitlementFor(d, now);
-    const offer = await this.activations.trialOffer();
+    const e = await this.activations.entitlementFor(d0, now);
+    // Le code d'activation n'est montré qu'à un appareil sans activation en cours ; un code expiré est remplacé.
+    const live = !!e.activation && ['subscription_active', 'suspended', 'scheduled'].includes(e.status);   // pendant un essai, le code reste affiché pour le revendeur
+    const d = live ? d0 : await this.devices.refreshCodeIfExpired(d0, now);
+    const offer = await this.activations.trialStatus(d, null, now);
     const left = e.endsAt ? Math.max(0, Math.round((Date.parse(e.endsAt) - now.getTime()) / 1000)) : null;
     const conn = e.connectionId ? await this.connections.getAny(e.connectionId) : null;
     return {
       status: e.status, entitled: e.entitled, kind: e.kind, startsAt: e.startsAt, endsAt: e.endsAt, secondsLeft: e.entitled ? left : null,
-      message: e.message, serverTime: now.toISOString(), activationCode: d.activation_code, deviceName: d.name,
+      message: e.message, serverTime: now.toISOString(), activationCode: live ? null : d.activation_code, activationCodeExpiresAt: live ? null : d.code_expires_at, deviceName: d.name,
       // Aucune information sur la connexion hors type et nom d'affichage : jamais d'adresse ni d'identifiant.
       connection: conn ? { kind: conn.kind, name: conn.name } : null,
-      trial: { offered: offer.offered && (e.status === 'new'), days: offer.days },
+      trial: { offered: offer.state === 'available', days: offer.days, state: offer.state, message: offer.message },
     };
   }
 }

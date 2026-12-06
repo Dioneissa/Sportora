@@ -18,11 +18,12 @@ Map<String, dynamic> _access(String status) => {
 /// Faux serveur : l'accès n'existe qu'après le test créé ou le paiement confirmé côté « serveur ».
 class _Srv {
   String status = 'new', mode = 'simulated';
+  String? trialState; // forcé par un test ; sinon déduit de l'état de l'appareil
   final calls = <String>[];
   MockClient client() => MockClient((r) async {
         final p = r.url.path; calls.add('${r.method} $p');
         if (p.endsWith('/device/offers')) {
-          return _json({'paymentsMode': mode, 'trial': {'offered': status == 'new', 'days': 2}, 'offers': [
+          return _json({'paymentsMode': mode, 'trial': {'offered': (trialState ?? (status == 'new' ? 'available' : 'active')) == 'available', 'days': 2, 'state': trialState ?? (status == 'new' ? 'available' : 'active')}, 'offers': [
             {'code': 'mensuel', 'name': 'Mensuel', 'description': null, 'durationDays': 30, 'priceCents': 500000, 'currency': 'XOF', 'maxDevices': 1, 'features': ['Direct', 'Films']},
           ]});
         }
@@ -44,9 +45,9 @@ extension on WidgetTester { Future<void> flush() async { for (var i = 0; i < 8; 
 void main() {
   tearDown(() => DeviceSession.current = null);
 
-  Future<(_Srv, DeviceSession, List<int>)> mount(WidgetTester t, {String mode = 'simulated'}) async {
+  Future<(_Srv, DeviceSession, List<int>)> mountWith(WidgetTester t, void Function(_Srv) cfg) async {
     t.view.physicalSize = const Size(900, 2200); t.view.devicePixelRatio = 1; addTearDown(t.view.reset);
-    final srv = _Srv()..mode = mode;
+    final srv = _Srv(); cfg(srv);
     final api = ApiClient(baseUrl: 'http://x/v1', client: srv.client(), deviceId: 'device-test-0001')..deviceSecret = 'secret';
     final session = DeviceSession(api);
     final done = <int>[];
@@ -55,9 +56,11 @@ void main() {
     return (srv, session, done);
   }
 
+  Future<(_Srv, DeviceSession, List<int>)> mount(WidgetTester t, {String mode = 'simulated'}) => mountWith(t, (s) => s.mode = mode);
+
   testWidgets('test gratuit : un clic crée le test côté serveur et ouvre l’accès sans administrateur', (t) async {
     final (srv, session, done) = await mount(t);
-    expect(find.textContaining('Obtenir mon test gratuit'), findsOneWidget);
+    expect(find.textContaining('OBTENIR MON TEST GRATUIT'), findsOneWidget);
     expect(find.text('Mensuel'), findsOneWidget);
     expect(find.textContaining('5 000 XOF'), findsOneWidget);          // prix lu depuis le serveur
     await t.tap(find.byKey(const ValueKey('iptv-trial')));
@@ -67,6 +70,21 @@ void main() {
     expect(session.access!.entitled, isTrue);
     expect(session.access!.status, 'trial_active');
   });
+
+  testWidgets('essai déjà utilisé : pas de bouton, message exact, abonnements affichés', (t) async {
+    final (srv, _, _) = await mountWith(t, (s) => s.trialState = 'used');
+    expect(find.byKey(const ValueKey('iptv-trial')), findsNothing);
+    expect(find.text("Votre période d'essai a déjà été utilisée. Choisissez un abonnement pour continuer."), findsOneWidget);
+    expect(find.text('Mensuel'), findsOneWidget);
+    expect(srv.calls, isNot(contains('POST /v1/device/trial')));
+  });
+
+  testWidgets('aucune offre d’essai configurée : message explicite au lieu d’un bouton inutile', (t) async {
+    await mountWith(t, (s) => s.trialState = 'not_configured');
+    expect(find.byKey(const ValueKey('iptv-trial')), findsNothing);
+    expect(find.textContaining("aucune offre d'essai n'est configurée"), findsOneWidget);
+  });
+
 
   testWidgets('abonnement : choix de l’offre → paiement confirmé → accès ouvert', (t) async {
     final (srv, session, done) = await mount(t);

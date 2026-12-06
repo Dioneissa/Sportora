@@ -61,3 +61,11 @@ Les trois parcours partagent un seul moteur (`ActivationService.create`) : appar
 
 ### Limites
 Pas de lecture automatique de la MAC (navigateur, iOS, Android récent) ; EPG limité aux sources Xtream ; pas de fournisseur de paiement réel (`PAYMENTS_MODE=simulated|off`) ; secret d'appareil stocké dans SharedPreferences ; démonstration réalisée sur un fournisseur local factice (tests D1–D7), pas sur un panel réel.
+
+### Activation par code unique (revendeur)
+Le code court affiché dans l'onglet IPTV (`XXXX-XXXX`, 8 caractères tirés au hasard, lié à un seul appareil) sert à l'activation manuelle avec une playlist externe (admin « Activer par code »).
+- **Validité** configurable (`app_settings.activation_code.ttl_hours`, 168 h par défaut). Un code expiré est remplacé à la prochaine synchronisation de l'appareil.
+- **Usage unique** : l'activation remplace atomiquement le code de l'appareil (compare-and-swap) ; l'ancien passe dans `retired_activation_codes` (« utilisé »/« expiré ») et ne désigne plus jamais d'appareil. Une erreur avant la validation finale (playlist invalide, durée incorrecte…) ne consomme pas le code ; deux requêtes simultanées : une seule réussit.
+- **Appareil** : tant qu'une activation est en cours le code n'est plus renvoyé ni affiché ; après expiration/révocation l'appareil reçoit un NOUVEAU code.
+- **Historique** : événement `code_used` avec le code masqué (`****-JZJC`) ; jamais le code complet.
+- Les autres parcours (test automatique, paiement, connexions enregistrées, activation par Device ID/MAC) ne consomment pas le code. Migration `0013`.

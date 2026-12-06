@@ -17,6 +17,7 @@ function Shell({ children }: { children: ReactNode }) {
     { href: '/clients', label: 'Clients et statuts', min: 'support' },
     { href: '/acces', label: 'Essai et offres', min: 'admin' },
     { href: '/appareils', label: 'Activations IPTV', min: 'support' },
+    { href: '/code', label: 'Activer par code', min: 'support' },
     { href: '/externe', label: 'Activation directe', min: 'support' },
     { href: '/offres', label: 'Offres IPTV', min: 'admin' },
     { href: '/connexions', label: 'Connexions et bouquets', min: 'admin' },

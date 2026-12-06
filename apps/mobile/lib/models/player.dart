@@ -151,12 +151,16 @@ class DeviceOffers {
   final String paymentsMode; // simulated | off
   final bool trialOffered;
   final int trialDays;
+  /// Décision du serveur : available | active | used | not_new | blocked | ip_limit | not_configured.
+  final String trialState;
+  final String? trialMessage;
   final List<DeviceOffer> offers;
-  const DeviceOffers({required this.paymentsMode, required this.trialOffered, required this.trialDays, required this.offers});
+  const DeviceOffers({required this.paymentsMode, required this.trialOffered, required this.trialDays, required this.offers, this.trialState = 'not_configured', this.trialMessage});
   factory DeviceOffers.fromJson(Map<String, dynamic> j) {
     final t = j['trial'] is Map ? Map<String, dynamic>.from(j['trial'] as Map) : const <String, dynamic>{};
     return DeviceOffers(
       paymentsMode: (j['paymentsMode'] ?? 'off') as String, trialOffered: t['offered'] == true, trialDays: (t['days'] as num?)?.toInt() ?? 0,
+      trialState: (t['state'] ?? (t['offered'] == true ? 'available' : 'not_configured')) as String, trialMessage: t['message'] as String?,
       offers: ((j['offers'] ?? const []) as List).map((e) => DeviceOffer.fromJson(Map<String, dynamic>.from(e as Map))).toList());
   }
 }

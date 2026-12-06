@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { ActivationService, type ActivationRow } from './activation.service.js';
@@ -56,21 +56,47 @@ export class ExternalService {
   /** Association à un appareil (Device ID, code court ou MAC : un seul suffit) puis attribution du test ou de l'abonnement. */
   async activate(actor: string, i: ExternalActivateInput, now = new Date()) {
     if (!i.device.deviceId?.trim() && !i.device.activationCode?.trim() && !i.device.mac?.trim()) throw new BadRequestException("Indiquez le Device ID, le code d'activation ou l'adresse MAC de l'appareil");
-    const device = await this.devices.resolve(i.device);
+    const device = await this.devices.resolve(i.device, now);
     if (!device) throw new NotFoundException("Aucun appareil trouvé : il doit avoir ouvert l'application SPORTORA au moins une fois (son code s'affiche dans l'onglet IPTV)");
     if (device.status === 'blocked') throw new BadRequestException('Cet appareil est bloqué');
     const cur = await this.activations.entitlementFor(device, now);
-    if (cur.activation && ['trial_active', 'subscription_active', 'suspended', 'scheduled'].includes(cur.status)) {
+    if (cur.activation && ['subscription_active', 'suspended', 'scheduled'].includes(cur.status)) {
       throw new BadRequestException("Cet appareil a déjà une activation en cours : prolongez-la, remplacez sa playlist ou révoquez-la d'abord");
     }
-    const { id } = await this.store(actor, i, now);
+    const { id } = await this.store(actor, i, now);           // vérifie la playlist chez le fournisseur : en cas d'échec, le code n'est PAS consommé
+    const usedCode = !!i.device.activationCode?.trim();
+    let swap: Awaited<ReturnType<DeviceService['swapCode']>> = null;
+    if (usedCode) {
+      swap = await this.devices.swapCode(device, 'used', null, now);   // consommation atomique : une seule requête peut gagner
+      if (!swap) {
+        await this.db.admin.from('external_playlists').delete().eq('id', id);
+        throw new ConflictException({ code: 'code_used', message: 'Code déjà utilisé' });
+      }
+    }
     try {
-      await this.activations.activateExternal(actor, { deviceUuid: device.id, externalPlaylistId: id, kind: i.plan, startsAt: i.startsAt, endsAt: i.endsAt, days: i.days, maxDevices: i.maxDevices, note: i.note, bouquetId: i.bouquetId }, now);
+      const ent = await this.activations.activateExternal(actor, { deviceUuid: device.id, externalPlaylistId: id, kind: i.plan, startsAt: i.startsAt, endsAt: i.endsAt, days: i.days, maxDevices: i.maxDevices, note: i.note, bouquetId: i.bouquetId }, now);
+      if (swap) {
+        const aid = ent.activation?.id ?? null;
+        await this.db.admin.from('retired_activation_codes').update({ activation_id: aid }).eq('code', swap.oldCode);
+        await this.devices.event(aid, device.id, 'code_used', actor, { code: `****-${swap.oldCode.slice(-4)}` });   // trace sans rendre le code réutilisable
+      }
     } catch (e) {
       await this.db.admin.from('external_playlists').delete().eq('id', id); // aucune playlist orpheline
+      if (swap) await this.devices.restoreCode(device, swap.device, swap.oldCode, now);   // échec avant la validation finale : code non consommé
       throw e;
     }
     return this.view(device.id, now);
+  }
+
+  /** « Activer un appareil par code » : retrouve l'appareil désigné par le code (sans le consommer) pour que l'administrateur vérifie qu'il active le bon. */
+  async codeInfo(raw: string, now = new Date()) {
+    const d = await this.devices.lookupCode(raw, now);
+    const e = await this.activations.entitlementFor(d, now);
+    return {
+      code: d.activation_code, codeExpiresAt: d.code_expires_at, deviceUuid: d.id, deviceId: d.device_id, mac: d.mac_address, platform: d.platform, name: d.name,
+      firstSeenAt: d.first_seen_at, lastSeenAt: d.last_seen_at, blocked: d.status === 'blocked', status: e.status, entitled: e.entitled,
+      alreadyActive: !!e.activation && ['subscription_active', 'suspended', 'scheduled'].includes(e.status),
+    };
   }
 
   private async ownActivation(id: string): Promise<ActivationRow> {

@@ -18,6 +18,7 @@ export interface DeviceEntitlement {
   connectionId: string | null; bouquetId: string | null; maxDevices: number; kind: ActivationKind | null; startsAt: string | null; endsAt: string | null;
 }
 export interface DeviceTrialSettings { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap: number; offerId: string | null }
+export type TrialState = 'available' | 'active' | 'used' | 'not_new' | 'blocked' | 'ip_limit' | 'not_configured';
 export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit';
 const TRIAL_TEXT: Record<TrialDenialReason, string> = {
   blocked: 'Cet appareil est bloqué. Contactez votre revendeur.',
@@ -125,30 +126,44 @@ export class ActivationService {
     return a;
   }
 
-  /** « Obtenir mon test » : crée et active l'essai de l'appareil sur le champ, une seule fois par appareil. */
-  async startTrial(device: DeviceRow, ip: string | null, now = new Date()): Promise<{ started: boolean; denied?: { reason: TrialDenialReason; message: string }; entitlement: DeviceEntitlement }> {
-    const ent = await this.entitlementFor(device, now);
-    const deny = (reason: TrialDenialReason) => ({ started: false, denied: { reason, message: TRIAL_TEXT[reason] }, entitlement: ent });
-    if (device.status === 'blocked') return deny('blocked');
-    if (ent.entitled) return { started: false, entitlement: ent }; // déjà actif : rien à faire
+  /**
+   * Éligibilité de l'appareil à l'essai gratuit, décidée par le serveur : available | active | used | not_new | blocked | ip_limit | not_configured.
+   * `plan` n'est renseigné que si l'essai peut réellement être créé (connexion et bouquet configurés).
+   */
+  async trialStatus(device: DeviceRow | null, ip: string | null, now = new Date()): Promise<{ state: TrialState; message: string | null; days: number; plan: Awaited<ReturnType<ActivationService['trialPlan']>>; reason?: TrialDenialReason }> {
     const s = await this.trialSettings();
-    if (!s.enabled) return deny('disabled');
-    const plan = await this.trialPlan(s);
-    if (!plan) return deny('no_connection');
+    const plan = s.enabled ? await this.trialPlan(s) : null;
+    const days = plan?.days ?? s.days;
+    const no = (state: TrialState, reason: TrialDenialReason) => ({ state, message: TRIAL_TEXT[reason], days, plan: null, reason });
+    if (!s.enabled) return no('not_configured', 'disabled');
+    if (!plan) return no('not_configured', 'no_connection');
+    if (!device) return { state: 'available', message: null, days, plan };
+    if (device.status === 'blocked') return no('blocked', 'blocked');
+    if ((await this.entitlementFor(device, now)).entitled) return { state: 'active', message: null, days, plan: null };
     // Historique : un appareil n'a droit qu'à un essai, et seulement s'il n'a jamais eu d'abonnement.
     const { data: past } = await this.db.admin.from('activation_devices').select('activation_id').eq('device_uuid', device.id);
     const ids = ((past ?? []) as { activation_id: string }[]).map((r) => r.activation_id);
     if (ids.length > 0) {
       const { data: acts } = await this.db.admin.from('device_activations').select('id,kind').in('id', ids);
-      const kinds = ((acts ?? []) as { kind: string }[]).map((a) => a.kind);
-      if (kinds.includes('trial')) return deny('already_had_trial');
-      if (kinds.length > 0) return deny('not_new');
+      const kinds = ((acts ?? []) as { kind: string }[]).map((x) => x.kind);
+      if (kinds.includes('trial')) return no('used', 'already_had_trial');
+      if (kinds.length > 0) return no('not_new', 'not_new');
     }
     const ipHash = this.devices.hashIp(ip);
     if (ipHash) {
       const { data } = await this.db.admin.from('device_activations').select('id').eq('ip_hash', ipHash).gte('created_at', new Date(now.getTime() - 86_400_000).toISOString()).limit(s.ipDailyCap + 1);
-      if ((data ?? []).length >= s.ipDailyCap) return deny('ip_limit');
+      if ((data ?? []).length >= s.ipDailyCap) return no('ip_limit', 'ip_limit');
     }
+    return { state: 'available', message: null, days, plan };
+  }
+
+  /** « Obtenir mon test gratuit » : vérifie l'éligibilité, puis crée et active l'essai de l'appareil sur le champ (une seule fois par appareil). Ne touche jamais au code d'activation du revendeur. */
+  async startTrial(device: DeviceRow, ip: string | null, now = new Date()): Promise<{ started: boolean; denied?: { reason: TrialDenialReason; message: string }; entitlement: DeviceEntitlement }> {
+    const t = await this.trialStatus(device, ip, now);
+    const ent = await this.entitlementFor(device, now);
+    if (t.state === 'active') return { started: false, entitlement: ent }; // déjà actif : rien à faire
+    if (!t.plan) return { started: false, denied: { reason: t.reason ?? 'disabled', message: t.message ?? TRIAL_TEXT.disabled }, entitlement: ent };
+    const plan = t.plan, ipHash = this.devices.hashIp(ip);
     const { startsAt, endsAt } = computePeriod('trial', { trialDays: plan.days }, now);
     const a = await this.create(device, { connectionId: plan.connectionId, bouquetId: plan.bouquetId, kind: 'trial', startsAt, endsAt, maxDevices: plan.maxDevices, ipHash, createdBy: null, offerId: plan.offerId, source: 'trial_auto', action: 'trial' }, now);
     return { started: !!a, entitlement: await this.entitlementFor(device, now) };
@@ -200,7 +215,7 @@ export class ActivationService {
     if (!device) throw new NotFoundException('Appareil introuvable');
     if (device.status === 'blocked') throw new BadRequestException('Cet appareil est bloqué');
     const cur = await this.entitlementFor(device, now);
-    if (cur.activation && (cur.status === 'trial_active' || cur.status === 'subscription_active' || cur.status === 'suspended' || cur.status === 'scheduled')) {
+    if (cur.activation && (cur.status === 'subscription_active' || cur.status === 'suspended' || cur.status === 'scheduled')) {   // un essai en cours est remplacé par l'abonnement
       throw new BadRequestException("Cet appareil a déjà une activation en cours : prolongez-la, remplacez sa playlist ou révoquez-la d'abord");
     }
     let period: { startsAt: Date; endsAt: Date };

@@ -1,7 +1,8 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req } from '@nestjs/common';
 import { z } from 'zod';
 import type { AuthUser } from '../auth/auth.guard.js';
 import { MinRole } from '../auth/roles.js';
+import { DeviceService } from './device.service.js';
 import { ExternalService } from './external.service.js';
 
 type R = { user: AuthUser };
@@ -21,8 +22,16 @@ const activateBody = source.extend({
 /** « ACTIVATION DIRECTE — PLAYLIST EXTERNE » : troisième parcours, séparé du catalogue des connexions et de l'activation automatique. Aucune réponse ne contient d'identifiant ni d'URL. */
 @Controller('admin/external')
 export class ExternalAdminController {
-  constructor(private readonly external: ExternalService) {}
+  constructor(private readonly external: ExternalService, private readonly devices: DeviceService) {}
   private parse<T>(s: z.ZodType<T>, raw: unknown): T { const p = s.safeParse(raw); if (!p.success) throw new BadRequestException(p.error.issues[0]?.message ?? 'Paramètres invalides'); return p.data; }
+
+  /** Recherche d'un code d'activation (sans le consommer). Codes introuvable / expiré / déjà utilisé : erreurs distinctes. */
+  @MinRole('admin') @Get('code/:code')
+  code(@Param('code') code: string) { return this.external.codeInfo(code); }
+  @MinRole('admin') @Get('code-settings')
+  async codeSettings() { return { ttlHours: await this.devices.codeTtlHours() }; }
+  @MinRole('admin') @Put('code-settings')
+  async setCodeSettings(@Body() raw: unknown, @Req() r: R) { const b = this.parse(z.object({ ttlHours: z.number().int().min(1).max(8760) }), raw); await this.devices.setCodeTtlHours(r.user.id, b.ttlHours); return { ttlHours: b.ttlHours }; }
 
   @MinRole('admin') @Post('validate')
   validate(@Body() raw: unknown) { return this.external.validate(this.parse(source.omit({ confirmSourceAuthorized: true }).extend({ confirmSourceAuthorized: z.boolean().optional() }), raw) as never); }

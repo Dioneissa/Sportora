@@ -11,6 +11,7 @@ import { ActivationService } from './activation.service.js';
 import { CatalogService } from './catalog.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { computePeriod, deviceState, generateActivationCode, normalizeCode, normalizeMac } from './device-rules.js';
+import { DeviceController } from './device.controller.js';
 import { DeviceService, type DeviceRow } from './device.service.js';
 import { classifyUrl, parseM3u } from './m3u.js';
 import { OffersService } from './offers.service.js';
@@ -706,5 +707,156 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     }
     expect((await external.validate({ kind: 'm3u', url: 'http://192.168.1.10/list.m3u', confirmSourceAuthorized: true })).ok).toBe(false);
     expect(db.tables.external_playlists ?? []).toEqual([]);
+  });
+
+  // ── Activation par code unique (code affiché sur l'appareil, consommé à l'activation)
+  const byCode = (code: string, over: Record<string, unknown> = {}) => ({ ...xt(), device: { activationCode: code }, plan: 'monthly' as const, ...over });
+  const syncOf = async (device: { device_id: string }, secret: string) => {
+    const ctlDev = new DeviceController(devices, activations, connections, offers, purchases);
+    return ctlDev.sync({ headers: { 'x-device-id': device.device_id, 'x-device-secret': secret }, ip: '1.2.3.4' } as never) as Promise<Record<string, unknown>>;
+  };
+
+  it('E1. Le code est aléatoire, validité configurable, lié à un appareil, jamais partagé ; la recherche admin montre l’appareil sans consommer le code', async () => {
+    await devices.setCodeTtlHours(ADMIN, 2);
+    const a = await newDevice(), b = await newDevice();
+    expect(a.device.activation_code).not.toBe(b.device.activation_code);
+    expect(a.device.activation_code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(Date.parse(a.device.code_expires_at!)).toBe(T0.getTime() + 2 * 3_600_000);          // validité configurable
+    const info = await external.codeInfo(a.device.activation_code.toLowerCase(), T0);
+    expect(info).toMatchObject({ code: a.device.activation_code, deviceId: a.device.device_id, platform: 'android', status: 'new', alreadyActive: false, mac: null });
+    expect(info.firstSeenAt).toBeTruthy();
+    expect((await external.codeInfo(a.device.activation_code, T0)).code).toBe(a.device.activation_code);   // la consultation ne consomme rien
+  });
+
+  it('E2. Activation par code : playlist externe + abonnement, code consommé, masqué sur l’appareil, jamais réutilisable', async () => {
+    const { device, secret } = await newDevice();
+    const before = await syncOf(device, secret);
+    expect(before).toMatchObject({ status: 'new', activationCode: device.activation_code });    // « Appareil non activé » + code visible
+    const v = await external.activate(ADMIN, byCode(device.activation_code) as never, new Date());
+    expect(v).toMatchObject({ status: 'subscription_active', entitled: true });
+    expect(await connections.list()).toEqual([]);                                                // sans catalogue de connexions
+    const after = await syncOf(device, secret);
+    expect(after).toMatchObject({ status: 'subscription_active', entitled: true, activationCode: null });   // le code disparaît de l'écran
+    const ent = await activations.entitlementFor((await devices.byId(device.id))!, new Date());
+    expect((await catalog.categories(ent.connectionId!, 'live', null)).length).toBeGreaterThan(0);          // chaînes disponibles sans rien saisir
+    // l'ancien code ne désigne plus rien
+    await expect(external.codeInfo(device.activation_code)).rejects.toThrow(/déjà utilisé/);
+    const other = await xtream();
+    await expect(external.activate(ADMIN, byCode(device.activation_code) as never)).rejects.toThrow(/déjà utilisé/);
+    await expect(external.activate(ADMIN, { ...byCode(device.activation_code), device: { activationCode: device.activation_code, deviceId: device.device_id } } as never)).rejects.toThrow(/déjà utilisé/);
+    expect(other).toBeTruthy();
+    expect((await devices.byId(device.id))!.activation_code).not.toBe(device.activation_code);
+    // trace dans l'historique, sans code réutilisable
+    const hist = await activations.activationHistory(ent.activation!.id);
+    const used = hist.find((h) => h.action === 'code_used')!;
+    expect(used).toBeTruthy(); expect(JSON.stringify(used)).not.toContain(device.activation_code);
+    expect(JSON.stringify(used.detail)).toContain(device.activation_code.slice(-4));
+  });
+
+  it('E3. Après révocation ou expiration, l’ancien code reste inutilisable ; l’appareil reçoit un NOUVEAU code', async () => {
+    const { device, secret } = await newDevice();
+    const first = device.activation_code;
+    await external.activate(ADMIN, byCode(first) as never, new Date());
+    const a = (await external.list(''))[0]!;
+    await external.revoke(ADMIN, a.activationId, 'fin');
+    const s = await syncOf(device, secret);
+    expect(s).toMatchObject({ entitled: false }); expect(s.activationCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/); expect(s.activationCode).not.toBe(first);
+    await expect(external.activate(ADMIN, byCode(first) as never)).rejects.toThrow(/déjà utilisé/);
+    expect((await external.codeInfo(s.activationCode as string)).deviceId).toBe(device.device_id);        // le nouveau code fonctionne
+  });
+
+  it('E4. Erreurs claires : introuvable, expiré (remplacé à la synchronisation), déjà actif, playlist invalide ; aucune ne consomme le code', async () => {
+    const { device, secret } = await newDevice();
+    await expect(external.codeInfo('ZZZZ-ZZZZ')).rejects.toThrow(/introuvable/);
+    await expect(external.activate(ADMIN, byCode('ZZZZ-ZZZZ') as never)).rejects.toThrow(/introuvable/);
+    await expect(external.activate(ADMIN, byCode(device.activation_code, { password: 'mauvais' }) as never)).rejects.toThrow(/ne répond pas/);
+    await expect(external.activate(ADMIN, byCode(device.activation_code, { server: 'http://127.0.0.1:1' }) as never)).rejects.toThrow();
+    await expect(external.activate(ADMIN, byCode(device.activation_code, { plan: 'custom' }) as never)).rejects.toThrow();     // échec APRÈS stockage : annulé
+    expect((await devices.byId(device.id))!.activation_code).toBe(device.activation_code);                         // code intact
+    expect(db.tables.external_playlists ?? []).toEqual([]); expect(db.tables.retired_activation_codes ?? []).toEqual([]);
+    // expiration
+    const late = new Date(T0.getTime() + 30 * 86_400_000);
+    await expect(external.codeInfo(device.activation_code, late)).rejects.toThrow(/expiré/);
+    await expect(external.activate(ADMIN, byCode(device.activation_code) as never, late)).rejects.toThrow(/expiré/);
+    const fresh = await devices.refreshCodeIfExpired((await devices.byId(device.id))!, late);
+    expect(fresh.activation_code).not.toBe(device.activation_code);
+    await expect(external.codeInfo(device.activation_code, late)).rejects.toThrow(/expiré/);                        // l'ancien reste « expiré »
+    expect((await external.codeInfo(fresh.activation_code, late)).deviceId).toBe(device.device_id);
+    // appareil déjà actif
+    await external.activate(ADMIN, byCode(fresh.activation_code) as never, late);
+    await expect(external.activate(ADMIN, { ...xt(), device: { deviceId: device.device_id }, plan: 'monthly' } as never, late)).rejects.toThrow(/déjà une activation/);
+    expect((await syncOf(device, secret)).activationCode).toBeNull();
+  });
+
+  it('E5. Deux activations simultanées avec le même code : une seule réussit (opération atomique)', async () => {
+    const { device } = await newDevice();
+    const res = await Promise.allSettled([external.activate(ADMIN, byCode(device.activation_code) as never, new Date()), external.activate(ADMIN, byCode(device.activation_code) as never, new Date())]);
+    expect(res.filter((r) => r.status === 'fulfilled').length).toBe(1);
+    expect(db.tables.device_activations!.length).toBe(1);
+    expect((db.tables.retired_activation_codes ?? []).length).toBe(1);
+    expect(db.tables.external_playlists!.length).toBe(1);          // la playlist de la requête perdante est supprimée
+  });
+
+  it('E6. Indépendance : test automatique, activation par Device ID et connexions enregistrées n’utilisent ni ne consomment le code', async () => {
+    const a = (await newDevice()).device;
+    await external.activate(ADMIN, direct(a) as never);             // par Device ID seul
+    expect(db.tables.retired_activation_codes ?? []).toEqual([]);
+    const c = await xtream();
+    const b = (await newDevice()).device;
+    await activations.activate(ADMIN, { deviceUuid: b.id, connectionId: c.id, kind: 'monthly' } as never, new Date());
+    expect(db.tables.retired_activation_codes ?? []).toEqual([]);
+    expect((await devices.byId(b.id))!.activation_code).toBe(b.activation_code);
+  });
+
+  // ── Bouton « Obtenir mon test gratuit » : éligibilité décidée par le serveur
+  it('F1. Test gratuit en un clic : éligibilité, activation, chaînes visibles, code du revendeur intact, essai remplaçable par le revendeur', async () => {
+    const dev = new DeviceController(devices, activations, connections, offers, purchases);
+    const hdr = (d: { device_id: string }, secret: string) => ({ headers: { 'x-device-id': d.device_id, 'x-device-secret': secret }, ip: '5.6.7.8' } as never);
+    const { device, secret } = await newDevice();
+    // Rien de configuré : message explicite, pas de bouton
+    const none = await dev.offersList(hdr(device, secret)) as { trial: { offered: boolean; state: string; message: string } };
+    expect(none.trial).toMatchObject({ offered: false, state: 'not_configured' }); expect(none.trial.message).toBeTruthy();
+    expect((await activations.startTrial(device, null)).started).toBe(false);
+    // L'administrateur configure l'essai (connexion réelle + bouquet)
+    const c = await xtream();
+    await activations.saveTrialSettings(ADMIN, { enabled: true, days: 2, connectionId: c.id, bouquetId: null });
+    const ok = await dev.offersList(hdr(device, secret)) as { trial: { offered: boolean; state: string; days: number } };
+    expect(ok.trial).toMatchObject({ offered: true, state: 'available', days: 2 });          // le bouton s'affiche
+    const before = await dev.sync(hdr(device, secret)) as { trial: { state: string }; activationCode: string };
+    expect(before.trial.state).toBe('available'); expect(before.activationCode).toBe(device.activation_code);
+    // Clic : essai créé, accès actif, chaînes visibles — sans MAC, sans compte, sans paiement
+    const r = await dev.trial(hdr(device, secret)) as { status: string; entitled: boolean; trialStarted: boolean; activationCode: string; secondsLeft: number };
+    expect(r).toMatchObject({ status: 'trial_active', entitled: true, trialStarted: true });
+    expect(r.secondsLeft).toBeGreaterThan(2 * 86_400 - 60);
+    expect(db.tables.device_activations![0]).toMatchObject({ kind: 'trial', source: 'trial_auto', connection_id: c.id });
+    expect(db.tables.payments ?? []).toEqual([]);
+    const ent = await activations.entitlementFor((await devices.byId(device.id))!, new Date());
+    expect((await catalog.categories(ent.connectionId!, 'live', null)).length).toBeGreaterThan(0);
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    // Le code du revendeur n'est pas consommé par le test automatique et reste affiché
+    expect(r.activationCode).toBe(device.activation_code);
+    expect((await devices.byId(device.id))!.activation_code).toBe(device.activation_code);
+    expect(db.tables.retired_activation_codes ?? []).toEqual([]);
+    // Le revendeur peut encore activer manuellement avec ce code : l'essai est remplacé par l'abonnement
+    const v = await external.activate(ADMIN, { ...xt(), device: { activationCode: device.activation_code }, plan: 'monthly' } as never, new Date());
+    expect(v).toMatchObject({ status: 'subscription_active' });
+    await expect(external.codeInfo(device.activation_code)).rejects.toThrow(/déjà utilisé/);
+  });
+
+  it('F2. Essai déjà utilisé : message « déjà utilisée », plus de bouton, refus serveur ; appareil bloqué refusé', async () => {
+    const dev = new DeviceController(devices, activations, connections, offers, purchases);
+    const hdr = (d: { device_id: string }, secret: string) => ({ headers: { 'x-device-id': d.device_id, 'x-device-secret': secret }, ip: '5.6.7.9' } as never);
+    const c = await xtream();
+    await activations.saveTrialSettings(ADMIN, { enabled: true, days: 1, connectionId: c.id, bouquetId: null });
+    const { device, secret } = await newDevice();
+    await dev.trial(hdr(device, secret));
+    const acts = db.tables.device_activations!; acts[0]!.ends_at = new Date(Date.now() - 1000).toISOString(); acts[0]!.starts_at = new Date(Date.now() - 86_400_000).toISOString();   // essai terminé
+    const o = await dev.offersList(hdr(device, secret)) as { trial: { offered: boolean; state: string } };
+    expect(o.trial).toMatchObject({ offered: false, state: 'used' });
+    const again = await dev.trial(hdr(device, secret)) as { trialStarted: boolean; trialDenied: { reason: string } };
+    expect(again.trialStarted).toBe(false); expect(again.trialDenied.reason).toBe('already_had_trial');
+    expect(db.tables.device_activations!.length).toBe(1);
+    const b = await newDevice(); await devices.setBlocked(ADMIN, b.device.id, true);
+    expect(((await dev.offersList(hdr(b.device, b.secret))) as { trial: { state: string } }).trial.state).toBe('blocked');
   });
 });

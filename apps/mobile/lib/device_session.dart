@@ -26,7 +26,7 @@ class DeviceSession extends ChangeNotifier with WidgetsBindingObserver {
   DeviceAccess? access;
   String? error;
   bool busy = false;
-  String? get activationCode => access?.activationCode ?? _code;
+  String? get activationCode => access != null ? access!.activationCode : _code;   // une fois l'accès connu, seul le code du serveur compte (masqué après activation)
   String? _code;
   Timer? _retry;
   int _failures = 0;
