@@ -26,10 +26,44 @@ export class IptvController {
     const v = this.relay.verify(token);
     if (!v.ok) this.deny(res);
     const claims = v.claims;
-    if (!(await this.relay.stillAllowed(claims))) this.deny(res);
-    const start = await this.relay.channelStreamUrl(claims.ch);
+    const start = await this.relay.resolve(claims); // revérifie droits, chaîne et source avant tout envoi
     if (!start) this.deny(res);
     return this.serve(res, token, claims.sid, start);
+  }
+
+  /**
+   * DASH : manifeste puis segments relatifs au manifeste (…/play/<jeton>/<chemin>). Un manifeste à BaseURL absolue n'est pas relayé
+   * (il ferait contourner le relais) : refusé plutôt que laissé fuir.
+   */
+  @Public() @SkipThrottle() @Get('play/:token/index.mpd')
+  async playDash(@Param('token') token: string, @Res() res: Response) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok) this.deny(res);
+    const start = await this.relay.resolve(v.claims);
+    if (!start) this.deny(res);
+    res.setHeader('Cache-Control', 'no-store');
+    let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
+    try { up = await this.relay.fetchUpstream(start); } catch { res.status(502).end(); return; }
+    if (!up.res.ok) { await up.res.body?.cancel(); res.status(502).end(); return; }
+    const text = await up.res.text();
+    if (text.length > MAX_PLAYLIST_BYTES || /<BaseURL[^>]*>\s*(https?:)?\/\//i.test(text)) { res.status(502).end(); return; }
+    res.status(200).setHeader('Content-Type', 'application/dash+xml').send(text);
+  }
+
+  @Public() @SkipThrottle() @Get('play/:token/*path')
+  async dashFile(@Param('token') token: string, @Param('path') path: string | string[], @Headers('range') range: string | undefined, @Res() res: Response) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok) this.deny(res);
+    const start = await this.relay.resolve(v.claims);
+    if (!start) this.deny(res);
+    const parts = Array.isArray(path) ? path : [path];
+    if (parts.some((p) => p === '' || p === '.' || p === '..' || /%2e|%2f|%5c|[\\/]/i.test(p))) this.deny(res);
+    const base = new URL('.', start);
+    const target = new URL(parts.map(encodeURIComponent).join('/'), base);
+    if (target.origin !== base.origin || !target.href.startsWith(base.href)) this.deny(res);
+    return this.serve(res, token, v.claims.sid, target.href, range);
   }
 
   /** Playlists secondaires et segments : l'adresse amont est chiffrée dans l'URL et liée à la session. */

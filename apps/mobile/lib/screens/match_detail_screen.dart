@@ -1,15 +1,16 @@
-import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:video_player/video_player.dart';
 import '../models/models.dart';
+import '../models/tv.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
 import '../widgets/data_states.dart';
+import '../widgets/live_player.dart';
 import '../widgets/match_card.dart';
 import '../widgets/match_info_tabs.dart';
 import '../widgets/standings_view.dart';
 import 'premium_screen.dart';
+import 'tv_player_screen.dart';
 import 'login_screen.dart';
 import '../config.dart';
 
@@ -32,7 +33,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
           if (s.hasError) {
             return Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text('${s.error}'), const SizedBox(height: 8),
-              FilledButton(onPressed: () => setState(() => _details = widget.api.matchDetails(widget.match.id)), child: const Text('Réessayer')),
+              FilledButton(onPressed: () => setState(() { _details = widget.api.matchDetails(widget.match.id); }), child: const Text('Réessayer')),
             ]));
           }
           return build(s.data!);
@@ -103,6 +104,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
               ]),
             ),
           ),
+        _TvChannelsSection(api: widget.api, match: m),
         const SizedBox(height: 16),
         FutureBuilder<StreamInfo>(
           future: _streams,
@@ -156,7 +158,7 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
               onPressed: () async {
                 final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(
                     builder: (_) => PremiumScreen(api: widget.api, reason: '${m.homeName} – ${m.awayName}')));
-                if (ok == true && mounted) setState(() => _streams = widget.api.streams(widget.match.id));
+                if (ok == true && mounted) setState(() { _streams = widget.api.streams(widget.match.id); });
               },
             ),
           ]),
@@ -173,13 +175,13 @@ class _MatchDetailScreenState extends State<MatchDetailScreen> {
           onPressed: () async {
             final ok = await Navigator.of(context)
                 .push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
-            if (ok == true) setState(() => _streams = widget.api.streams(widget.match.id));
+            if (ok == true) setState(() { _streams = widget.api.streams(widget.match.id); });
           },
           child: const Text('Se connecter'),
         )
       else
         FilledButton(
-            onPressed: () => setState(() => _streams = widget.api.streams(widget.match.id)),
+            onPressed: () => setState(() { _streams = widget.api.streams(widget.match.id); }),
             child: const Text('Réessayer')),
     ]);
   }
@@ -225,60 +227,62 @@ class _Notice extends StatelessWidget {
       );
 }
 
-/// Lit la première source ; en cas d'échec de lecture, bascule automatiquement sur la suivante.
-class SourcePlayer extends StatefulWidget {
+/// Lit les sources du match avec le lecteur intégré : bascule automatique, reconnexion, plein écran, télécommande.
+class SourcePlayer extends StatelessWidget {
   final List<StreamSource> sources;
   const SourcePlayer({super.key, required this.sources});
   @override
-  State<SourcePlayer> createState() => _SourcePlayerState();
+  Widget build(BuildContext context) => LivePlayer(load: () async => [for (final s in sources) PlayableSource.fromStream(s)], isLive: false);
 }
 
-class _SourcePlayerState extends State<SourcePlayer> {
-  VideoPlayerController? _video;
-  ChewieController? _chewie;
-  int _index = 0;
-  bool _failedAll = false;
-
+/// Chaînes qui diffusent ce match (un match peut en avoir plusieurs). Absent si aucune n'est programmée : rien n'est inventé.
+class _TvChannelsSection extends StatefulWidget {
+  final ApiClient api;
+  final MatchItem match;
+  const _TvChannelsSection({required this.api, required this.match});
   @override
-  void initState() {
-    super.initState();
-    _start();
-  }
+  State<_TvChannelsSection> createState() => _TvChannelsSectionState();
+}
 
-  Future<void> _start() async {
-    while (_index < widget.sources.length) {
-      final s = widget.sources[_index];
-      // DRM : non pris en charge dans cette version. On passe à la source suivante sans contournement.
-      if (s.drm == null) {
-        final c = VideoPlayerController.networkUrl(Uri.parse(s.url));
-        try {
-          await c.initialize();
-          _video = c;
-          _chewie = ChewieController(videoPlayerController: c, autoPlay: true, aspectRatio: c.value.aspectRatio);
-          if (mounted) setState(() {});
-          return;
-        } catch (_) {
-          await c.dispose();
-        }
-      }
-      _index++;
+class _TvChannelsSectionState extends State<_TvChannelsSection> {
+  late Future<List<MatchChannel>> _f = widget.api.tvMatchChannels(widget.match.id).then((v) => v, onError: (_) => const <MatchChannel>[]);
+
+  Future<void> _open(MatchChannel c) async {
+    final m = widget.match;
+    if (c.locked) {
+      final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => PremiumScreen(api: widget.api, reason: '${m.homeName} – ${m.awayName}')));
+      if (ok == true && mounted) setState(() { _f = widget.api.tvMatchChannels(m.id).then((v) => v, onError: (_) => const <MatchChannel>[]); });
+      return;
     }
-    if (mounted) setState(() => _failedAll = true);
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => TvPlayerScreen(api: widget.api, channelId: c.channelId, title: c.name, matchId: m.id)));
   }
 
   @override
-  void dispose() {
-    _chewie?.dispose();
-    _video?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_failedAll) return const _Notice('Aucune source lisible pour le moment.');
-    if (_chewie == null) {
-      return const AspectRatio(aspectRatio: 16 / 9, child: Center(child: CircularProgressIndicator()));
-    }
-    return AspectRatio(aspectRatio: _video!.value.aspectRatio, child: Chewie(controller: _chewie!));
-  }
+  Widget build(BuildContext context) => FutureBuilder<List<MatchChannel>>(
+        future: _f,
+        builder: (context, s) {
+          final list = s.data ?? const <MatchChannel>[];
+          if (list.isEmpty) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Padding(padding: EdgeInsets.fromLTRB(14, 6, 14, 2), child: Text('REGARDER SUR', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 0.6, color: AppColors.muted))),
+                  for (final c in list)
+                    ListTile(
+                      focusColor: AppColors.accent.withValues(alpha: 0.18),
+                      leading: Crest(name: c.name, logoUrl: c.logoUrl, size: 36),
+                      title: Text(c.name),
+                      subtitle: c.locked ? const Text('Réservée aux abonnés', style: TextStyle(color: AppColors.muted)) : null,
+                      trailing: Icon(c.locked ? Icons.lock_outline : Icons.play_circle_outline, color: AppColors.accent),
+                      onTap: () => _open(c),
+                    ),
+                ]),
+              ),
+            ),
+          );
+        },
+      );
 }

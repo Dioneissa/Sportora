@@ -1,11 +1,16 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:http/http.dart' as http;
 import '../models/models.dart';
+import '../models/tv.dart';
 
 class ApiException implements Exception {
   final int? status;
   final String message;
-  ApiException(this.message, [this.status]);
+  /// Motif métier d'un refus (ex. plan, territory, expired, no_license) et état de connexion, quand le serveur les donne.
+  final String? reason;
+  final bool? loggedIn;
+  ApiException(this.message, [this.status, this.reason, this.loggedIn]);
   bool get unauthorized => status == 401;
   @override
   String toString() => message;
@@ -32,18 +37,23 @@ class ApiClient {
     final t = _token();
     try {
       final req = http.Request(method, uri)
-        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, if (body != null) 'Content-Type': 'application/json'});
+        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, 'X-Device-Platform': defaultTargetPlatform.name, if (body != null) 'Content-Type': 'application/json'});
       if (body != null) req.body = jsonEncode(body);
       final res = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 15)));
       if (res.statusCode == 200 || res.statusCode == 201) return jsonDecode(utf8.decode(res.bodyBytes));
       // Messages métier explicites (limite d'appareils, paiement indisponible…) ; sinon message générique.
-      String? msg;
+      String? msg, reason; bool? loggedIn;
       if ({400, 403, 404, 503}.contains(res.statusCode)) {
-        try { final m = jsonDecode(utf8.decode(res.bodyBytes)); if (m is Map && m['message'] is String) msg = m['message'] as String; } catch (_) {}
+        try {
+          final m = jsonDecode(utf8.decode(res.bodyBytes));
+          if (m is Map && m['message'] is String) msg = m['message'] as String;
+          if (m is Map && m['reason'] is String) reason = m['reason'] as String;
+          if (m is Map && m['loggedIn'] is bool) loggedIn = m['loggedIn'] as bool;
+        } catch (_) {}
       }
       throw ApiException(
           res.statusCode == 401 ? 'Connexion requise' : (msg ?? 'Erreur serveur (${res.statusCode})'),
-          res.statusCode);
+          res.statusCode, reason, loggedIn);
     } on ApiException {
       rethrow;
     } catch (_) {
@@ -66,6 +76,37 @@ class ApiClient {
 
   Future<List<LiveChannel>> channels({String? country}) async =>
       ((await _get('/channels', {'country': ?country})) as List).map((e) => LiveChannel.fromJson(e)).toList();
+
+  // ---------- Chaînes TV ----------
+  /// Catalogue visible par ce visiteur (le serveur filtre droits, pays et abonnement).
+  Future<List<TvChannel>> tvChannels({String? q, String? country, String? language, String? category, bool live = false, bool favorites = false}) async =>
+      ((await _get('/tv/channels', {
+        if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
+        'country': ?country, 'language': ?language, 'category': ?category,
+        if (live) 'live': '1',
+        if (favorites) 'favorites': '1',
+      })) as List).map((e) => TvChannel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+
+  Future<TvChannelPage> tvChannel(String id) async => TvChannelPage.fromJson(Map<String, dynamic>.from(await _get('/tv/channels/$id') as Map));
+
+  /// Sources lisibles par priorité. Refus : ApiException 403 avec `reason` (plan, territory, expired, no_license…).
+  Future<TvPlay> tvPlay(String channelId, {String? matchId}) async =>
+      TvPlay.fromJson(Map<String, dynamic>.from(await _send('POST', '/tv/channels/$channelId/play', null, {'matchId': ?matchId}) as Map));
+
+  Future<List<MatchChannel>> tvMatchChannels(String matchId) async =>
+      ((await _get('/tv/matches/$matchId/channels')) as List).map((e) => MatchChannel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+
+  Future<void> tvSetFavorite(String channelId, bool on) => on ? _send('POST', '/tv/favorites/$channelId', null, {}) : _send('DELETE', '/tv/favorites/$channelId');
+
+  Future<List<TvChannel>> tvHistory() async =>
+      ((await _get('/tv/history')) as List).map((e) => TvChannel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+
+  /// Signale une erreur de lecture (best effort : un échec du signalement ne gêne jamais la lecture).
+  Future<void> tvReportError({String? channelId, String? sourceId, String? matchId, required String code, String? message}) async {
+    try {
+      await _send('POST', '/tv/playback-errors', null, {'channelId': ?channelId, 'sourceId': ?sourceId, 'matchId': ?matchId, 'code': code, if (message != null) 'message': message.length > 300 ? message.substring(0, 300) : message});
+    } catch (_) {}
+  }
 
   Future<SearchResults> search(String q) async =>
       SearchResults.fromJson((await _get('/search', {'q': q})) as Map<String, dynamic>);

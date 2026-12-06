@@ -6,20 +6,24 @@ import { SecretBox } from './secret-box.js';
 
 /** Ligne du panel utilisée par le relais. Lue UNIQUEMENT dans l'environnement du serveur : jamais en base, jamais renvoyée. */
 export interface LineConfig { host: string; port: number; username: Secret; password: Secret }
-export interface RelayConfig { line: LineConfig; box: SecretBox; hmacSecret: string; ttlSeconds: number }
+/** `line` est facultative : sans ligne de panel, seules les sources par URL (fournisseurs) sont relayées. */
+export interface RelayConfig { line: LineConfig | null; box: SecretBox; hmacSecret: string; ttlSeconds: number }
 
 /** Renvoie null (module inactif) si la configuration est absente ou incomplète : aucun flux n'est alors proposé. */
 export function relayConfigFromEnv(env: Record<string, string | undefined> = process.env): RelayConfig | null {
   if (env.IPTV_ENABLED !== 'on') return null;
   const { IPTV_SECRET_KEY: key, IPTV_LINE_DNS: host, IPTV_LINE_USERNAME: u, IPTV_LINE_PASSWORD: p } = env;
-  if (!key || !host || !u || !p) return null;
-  if (!/^[a-z0-9.-]+$/i.test(host)) return null;
+  if (!key) return null;
+  // Ligne du panel : tout ou rien. Une ligne à moitié renseignée désactive le relais (configuration douteuse).
+  const anyLine = !!(host || u || p);
+  if (anyLine && !(host && u && p)) return null;
+  if (host && !/^[a-z0-9.-]+$/i.test(host)) return null;
   const port = Number(env.IPTV_LINE_PORT ?? '80');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (anyLine && (!Number.isInteger(port) || port < 1 || port > 65535)) return null;
   const box = new SecretBox(key); // lève si la clé n'a pas 32 octets
   const hmacSecret = createHmac('sha256', Buffer.from(key, 'base64')).update('sportora-iptv-playback-v1').digest('base64');
   const ttl = Number(env.IPTV_PLAYBACK_TTL_SECONDS ?? '7200');
-  return { line: { host, port, username: new Secret(u), password: new Secret(p) }, box, hmacSecret, ttlSeconds: Number.isFinite(ttl) && ttl >= 60 ? ttl : 7200 };
+  return { line: anyLine ? { host: host!, port, username: new Secret(u!), password: new Secret(p!) } : null, box, hmacSecret, ttlSeconds: Number.isFinite(ttl) && ttl >= 60 ? ttl : 7200 };
 }
 
 /** URL de flux d'une chaîne chez le panel (format Xtream standard, vérifié sur la ligne de test pour les catégories). */

@@ -71,7 +71,7 @@ Seuls sont diffusés : les flux déclarés avec une référence de licence et de
 2. Construire et pousser les images (`api`, `admin`) ; injecter les secrets.
 3. Placer un proxy/CDN avec TLS devant l'API (en-tête pays, `TRUST_PROXY=1`).
 4. Vérifier `GET /health/ready` → `{"status":"ok","db":true}`.
-5. Créer le premier administrateur : s'inscrire, puis `update profiles set role='superadmin' where …` dans le SQL Editor.
+5. Créer le premier administrateur : s'inscrire, puis `update profiles set role='super_admin' where …` dans le SQL Editor.
 6. Publier l'app web (`build/web`) sur un hébergement statique ; builds Android/iOS selon les stores.
 
 ## 9. Pas encore fait

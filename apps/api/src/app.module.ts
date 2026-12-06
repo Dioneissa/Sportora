@@ -17,6 +17,8 @@ import { ChannelsController } from './channels/channels.controller.js';
 import { ChannelsService } from './channels/channels.service.js';
 import { GoalModule } from './goal/goal.module.js';
 import { IptvModule } from './iptv/iptv.module.js';
+import { TvController } from './tv/tv.controller.js';
+import { TvService } from './tv/tv.service.js';
 import { SportsDataModule } from "./sports-data/sports-data.module.js";
 import { SportsController } from './sports/sports.controller.js';
 import { StreamingController } from './streaming/streaming.controller.js';
@@ -31,9 +33,9 @@ import { SupabaseModule } from './supabase/supabase.module.js';
     GoalModule,
     IptvModule,
   ],
-  controllers: [SportsController, MatchesController, StreamingController, MeController, AdminApiController, ChannelsController, HealthController, ExploreController, CompetitionsController, PremiumController, AdminPremiumController],
+  controllers: [SportsController, MatchesController, StreamingController, MeController, AdminApiController, ChannelsController, HealthController, ExploreController, CompetitionsController, PremiumController, AdminPremiumController, TvController],
   providers: [
-    ChannelsService, PremiumService,
+    ChannelsService, PremiumService, TvService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
   ],
