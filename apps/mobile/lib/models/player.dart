@@ -124,3 +124,46 @@ class PlayStart {
   final String url, protocol;
   const PlayStart(this.url, this.protocol);
 }
+
+/// Offre IPTV vendable (le prix et la durée viennent du serveur ; jamais d'adresse ni d'identifiant de connexion).
+class DeviceOffer {
+  final String code, name;
+  final String? description;
+  final int durationDays, priceCents;
+  final String currency;
+  final List<String> features;
+  const DeviceOffer({required this.code, required this.name, this.description, required this.durationDays, required this.priceCents, required this.currency, this.features = const []});
+  factory DeviceOffer.fromJson(Map<String, dynamic> j) => DeviceOffer(
+        code: j['code'] as String, name: (j['name'] ?? '') as String, description: j['description'] as String?,
+        durationDays: (j['durationDays'] as num?)?.toInt() ?? 0, priceCents: (j['priceCents'] as num?)?.toInt() ?? 0, currency: (j['currency'] ?? '') as String,
+        features: ((j['features'] ?? const []) as List).map((e) => e.toString()).toList());
+
+  String get priceText {
+    final v = priceCents / 100;
+    final s = v == v.roundToDouble() ? v.round().toString() : v.toStringAsFixed(2);
+    final grouped = s.replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ' ');
+    return '$grouped $currency'.trim();
+  }
+  String get durationText => durationDays == 30 ? '1 mois' : durationDays == 90 ? '3 mois' : durationDays == 365 ? '1 an' : '$durationDays jours';
+}
+
+class DeviceOffers {
+  final String paymentsMode; // simulated | off
+  final bool trialOffered;
+  final int trialDays;
+  final List<DeviceOffer> offers;
+  const DeviceOffers({required this.paymentsMode, required this.trialOffered, required this.trialDays, required this.offers});
+  factory DeviceOffers.fromJson(Map<String, dynamic> j) {
+    final t = j['trial'] is Map ? Map<String, dynamic>.from(j['trial'] as Map) : const <String, dynamic>{};
+    return DeviceOffers(
+      paymentsMode: (j['paymentsMode'] ?? 'off') as String, trialOffered: t['offered'] == true, trialDays: (t['days'] as num?)?.toInt() ?? 0,
+      offers: ((j['offers'] ?? const []) as List).map((e) => DeviceOffer.fromJson(Map<String, dynamic>.from(e as Map))).toList());
+  }
+}
+
+class PaymentStart {
+  final String paymentId, offer, currency;
+  final int amountCents;
+  final bool test;
+  const PaymentStart({required this.paymentId, required this.offer, required this.amountCents, required this.currency, required this.test});
+}

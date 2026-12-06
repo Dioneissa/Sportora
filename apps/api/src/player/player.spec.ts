@@ -13,7 +13,10 @@ import { ConnectionsService } from './connections.service.js';
 import { computePeriod, deviceState, generateActivationCode, normalizeCode, normalizeMac } from './device-rules.js';
 import { DeviceService, type DeviceRow } from './device.service.js';
 import { classifyUrl, parseM3u } from './m3u.js';
+import { OffersService } from './offers.service.js';
+import { ExternalService } from './external.service.js';
 import { PlayerService } from './player.service.js';
+import { PurchaseService } from './purchase.service.js';
 
 const ADMIN = 'aaaaaaaa-0000-4000-8000-0000000000ad';
 const XUSER = 'cli-user-xyz', XPASS = 'cli-pass-secret';
@@ -134,7 +137,7 @@ describe('segments directs : jamais d’identifiant, jamais de clé ni de playli
 });
 
 describe('activation par appareil (Xtream, M3U, relais)', () => {
-  let db: FakeDb; let relay: IptvRelayService; let devices: DeviceService; let connections: ConnectionsService; let activations: ActivationService; let catalog: CatalogService; let player: PlayerService; let ctl: IptvController;
+  let db: FakeDb; let relay: IptvRelayService; let devices: DeviceService; let connections: ConnectionsService; let activations: ActivationService; let offers: OffersService; let purchases: PurchaseService; let external: ExternalService; let catalog: CatalogService; let player: PlayerService; let ctl: IptvController;
   let n = 0;
 
   beforeEach(() => {
@@ -146,9 +149,14 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     relay = new IptvRelayService(db as never); relay.connRecheckMs = 0;
     devices = new DeviceService(db as never);
     connections = new ConnectionsService(db as never, relay);
-    activations = new ActivationService(db as never, devices, connections);
+    offers = new OffersService(db as never, connections);
+    activations = new ActivationService(db as never, devices, connections, offers);
+    purchases = new PurchaseService(db as never, offers, activations);
+    db.uniques.device_activations = [{ cols: ['payment_id'] }];
+    process.env.PAYMENTS_MODE = 'simulated';
     catalog = new CatalogService(db as never, connections);
     player = new PlayerService(relay, activations, connections, catalog, devices);
+    external = new ExternalService(db as never, devices, connections, activations, catalog);
     ctl = new IptvController(relay);
   });
 
@@ -468,5 +476,235 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await expect(player.play(device, { type: 'episode', id: '9001', seriesId: '777' }, ctx(), T0)).rejects.toThrow();
     const forged = relay.mintToken({ sub: 'dev:autre', ch: 'cn:x', cn: c.id, it: 'live:101' });
     await expect(ctl.play(forged, asRes(fakeRes()))).rejects.toThrow();
+  });
+
+  // ───────── Offres IPTV unifiées : essai automatique, paiement, activation manuelle sur le même moteur
+  const paidOffer = (c: { id: string }, over: Record<string, unknown> = {}) => offers.create(ADMIN, { code: 'mensuel', name: 'Mensuel', kind: 'paid', connectionId: c.id, durationDays: 30, priceCents: 5000, currency: 'XOF', maxDevices: 1, features: ['Direct', 'Films'], isActive: true, sortOrder: 0, ...over } as never);
+  const trialOffer = (parent: { id: string }, over: Record<string, unknown> = {}) => offers.create(ADMIN, { code: 'essai', name: 'Essai', kind: 'trial', inheritsFrom: parent.id, durationDays: 2, priceCents: 0, currency: 'XOF', maxDevices: 1, features: [], isActive: true, sortOrder: 0, ...over } as never);
+  const enableTrial = (offerId: string) => activations.saveTrialSettings(ADMIN, { enabled: true, days: 1, connectionId: null, bouquetId: null, offerId });
+
+  it('A. Essai automatique via une offre : activation créée, accès immédiat, même connexion que l’offre payante, sans administrateur', async () => {
+    const c = await xtream(); const paid = await paidOffer(c); const trial = await trialOffer(paid);
+    await enableTrial(trial.id);
+    const { device } = await newDevice();
+    expect(await activations.trialOffer()).toEqual({ offered: true, days: 2 });
+    const t = await activations.startTrial(device, '5.5.5.5', T0);
+    expect(t.started).toBe(true); expect(t.entitlement.status).toBe('trial_active');
+    expect(t.entitlement.connectionId).toBe(c.id);                                  // héritage : mêmes chaînes que l'offre payante
+    const row = db.tables.device_activations![0]!;
+    expect(row.source).toBe('trial_auto'); expect(row.offer_id).toBe(trial.id); expect(row.created_by).toBeNull();
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), T0)).playUrl).toContain('/play/');   // regarde tout de suite
+    expect((await activations.entitlementFor(device, at(2 * DAY - 1000))).entitled).toBe(true);
+    expect((await activations.entitlementFor(device, at(2 * DAY + 1000))).status).toBe('trial_expired');     // expire seul
+    await expect(player.play(device, { type: 'live', id: '101' }, ctx(), at(2 * DAY + 1000))).rejects.toMatchObject({ response: { reason: 'no_access' } });
+    expect((await activations.startTrial(device, '5.5.5.5', at(3 * DAY))).denied?.reason).toBe('already_had_trial');
+  });
+
+  it('A2. Essai : jamais proposé si l’offre est inactive, sans connexion active, ou non configurée ; un essai explicite peut avoir sa propre connexion', async () => {
+    const c = await xtream(); const paid = await paidOffer(c);
+    expect(await activations.trialOffer()).toMatchObject({ offered: false });
+    const trial = await trialOffer(paid, { isActive: false });
+    await expect(enableTrial(trial.id)).rejects.toThrow(/offre d.essai active/);
+    await offers.update(ADMIN, trial.id, { name: 'Essai', kind: 'trial', inheritsFrom: paid.id, durationDays: 2, priceCents: 0, currency: 'XOF', maxDevices: 1, features: [], isActive: true, sortOrder: 0 } as never);
+    await enableTrial(trial.id);
+    expect((await activations.trialOffer()).offered).toBe(true);
+    await connections.update(ADMIN, c.id, { isActive: false });
+    expect((await activations.trialOffer()).offered).toBe(false);                     // connexion coupée : pas d'essai vendu pour rien
+    const c2 = await xtream({ name: 'Autre' });
+    const own = await offers.create(ADMIN, { code: 'essai_autre', name: 'Essai autre', kind: 'trial', connectionId: c2.id, durationDays: 1, priceCents: 0, currency: 'XOF', maxDevices: 1, features: [], isActive: true, sortOrder: 1 } as never);
+    await enableTrial(own.id);
+    const { device } = await newDevice();
+    expect((await activations.startTrial(device, null, T0)).entitlement.connectionId).toBe(c2.id);
+  });
+
+  it('B. Paiement confirmé → activation automatique ; échec ou attente → aucun accès ; idempotent ; jamais de prix venant du client', async () => {
+    const c = await xtream(); await paidOffer(c);
+    const { device } = await newDevice();
+    const co = await purchases.checkout(device, 'mensuel');
+    expect(co).toMatchObject({ amountCents: 5000, currency: 'XOF' });
+    expect((await activations.entitlementFor(device, T0)).entitled).toBe(false);       // paiement en attente : rien d'ouvert
+    expect((await purchases.status(device, co.paymentId))).toMatchObject({ status: 'pending', activated: false });
+    const failed = await purchases.checkout(device, 'mensuel');
+    expect((await purchases.simulate(device, failed.paymentId, 'failure')).status).toBe('failed');
+    expect((await activations.entitlementFor(device, T0)).entitled).toBe(false);
+    const ok = await purchases.simulate(device, co.paymentId, 'success');
+    expect(ok).toMatchObject({ status: 'paid', activated: true });
+    const e = await activations.entitlementFor(device, new Date());
+    expect(e.status).toBe('subscription_active'); expect(e.connectionId).toBe(c.id);
+    const act = db.tables.device_activations![0]!;
+    expect(act.source).toBe('payment'); expect(act.payment_id).toBe(co.paymentId); expect(act.created_by).toBeNull();
+    expect(db.tables.payments!.find((p) => p.id === co.paymentId)!.activation_id).toBe(act.id);
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    // double confirmation (webhook rejoué) : aucune seconde activation
+    expect(await activations.activateFromPayment(co.paymentId)).toMatchObject({ activated: false });
+    expect(db.tables.device_activations!.length).toBe(1);
+    // un autre appareil ne peut ni consulter ni confirmer ce paiement
+    const other = (await newDevice()).device;
+    await expect(purchases.status(other, co.paymentId)).rejects.toThrow(); await expect(purchases.simulate(other, co.paymentId, 'success')).rejects.toThrow();
+  });
+
+  it('B2. Renouvellement par paiement : repart de la fin actuelle ; un essai en cours est remplacé par l’abonnement', async () => {
+    const c = await xtream(); const paid = await paidOffer(c); const trial = await trialOffer(paid); await enableTrial(trial.id);
+    const { device } = await newDevice();
+    await activations.startTrial(device, null, new Date());
+    expect((await activations.entitlementFor(device, new Date())).status).toBe('trial_active');
+    const p1 = await purchases.checkout(device, 'mensuel'); await purchases.simulate(device, p1.paymentId, 'success');
+    const e1 = await activations.entitlementFor(device, new Date());
+    expect(e1.status).toBe('subscription_active'); expect(db.tables.device_activations!.filter((a) => a.source === 'payment').length).toBe(1);
+    const p2 = await purchases.checkout(device, 'mensuel'); await purchases.simulate(device, p2.paymentId, 'success');
+    const e2 = await activations.entitlementFor(device, new Date());
+    expect(Date.parse(e2.endsAt!) - Date.parse(e1.endsAt!)).toBe(30 * DAY);            // aucun jour perdu
+    expect(db.tables.device_activations!.filter((a) => a.source === 'payment').length).toBe(1);
+    const kinds = db.tables.activation_events!.map((x) => x.action);
+    expect(kinds).toEqual(expect.arrayContaining(['trial', 'purchase', 'renew']));       // tout est historisé dans le même journal
+  });
+
+  it('B3. Garde-fous d’achat : offre inactive, essai, appareil bloqué, paiement désactivé ; l’offre publique ne montre aucun identifiant', async () => {
+    const c = await xtream(); const paid = await paidOffer(c); await paidOffer(c, { code: 'cache', name: 'Cachée', isActive: false }); await trialOffer(paid);
+    const { device } = await newDevice();
+    await expect(purchases.checkout(device, 'cache')).rejects.toThrow(/introuvable/);
+    await expect(purchases.checkout(device, 'essai')).rejects.toThrow(/introuvable/);        // un essai ne s'achète pas
+    const cat = await offers.catalogue();
+    expect(cat.map((o) => o.code)).toEqual(['mensuel']);
+    const dump = JSON.stringify(cat); expect(dump).not.toContain(XPASS); expect(dump).not.toContain(XUSER); expect(dump).not.toContain(server());
+    await devices.setBlocked(ADMIN, device.id, true);
+    await expect(purchases.checkout((await devices.byId(device.id))!, 'mensuel')).rejects.toThrow(/bloqué/);
+    await devices.setBlocked(ADMIN, device.id, false);
+    process.env.PAYMENTS_MODE = 'off';
+    await expect(purchases.checkout(device, 'mensuel')).rejects.toThrow(/pas encore activé/);
+  });
+
+  it('C. Activation manuelle par l’administrateur : indépendante de l’essai et du paiement, sur le même moteur', async () => {
+    const c = await xtream();                                                          // aucune offre, aucun essai configuré
+    const { device } = await newDevice();
+    expect((await activations.startTrial(device, null, T0)).denied?.reason).toBe('disabled');
+    await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: c.id, kind: 'yearly', startsAt: at(-1000) }, T0);
+    expect((await activations.entitlementFor(device, T0)).status).toBe('subscription_active');
+    expect(db.tables.device_activations![0]).toMatchObject({ source: 'admin', created_by: ADMIN, offer_id: null, payment_id: null });
+    expect(db.tables.payments ?? []).toEqual([]);                                      // aucun paiement créé
+    await activations.suspend(ADMIN, db.tables.device_activations![0]!.id as string, 'test', T0);
+    expect((await activations.entitlementFor(device, T0)).entitled).toBe(false);
+  });
+
+  // ───────── Activation directe d'une playlist externe (3e parcours) : rien dans le catalogue des connexions
+  const xt = (over: Record<string, unknown> = {}) => ({ kind: 'xtream' as const, server: server(), username: XUSER, password: XPASS, confirmSourceAuthorized: true as const, ...over });
+  const direct = (device: { device_id: string }, over: Record<string, unknown> = {}) => ({ ...xt(), device: { deviceId: device.device_id }, plan: 'monthly' as const, ...over });
+
+  it('D1. Xtream collé depuis le panel : activé avec le seul Device ID (MAC non obligatoire), rien créé dans le catalogue, tout visible tout de suite', async () => {
+    const { device } = await newDevice();
+    expect((await external.validate(xt())).ok).toBe(true);                                // validation avant activation, sans stockage
+    expect(db.tables.external_playlists ?? []).toEqual([]);
+    const v = await external.activate(ADMIN, direct(device) as never, new Date());
+    expect(v).toMatchObject({ status: 'subscription_active', entitled: true });
+    expect(await connections.list()).toEqual([]);                                          // le catalogue des connexions reste vide
+    expect(db.tables.iptv_connections ?? []).toEqual([]);
+    const ext = db.tables.external_playlists![0]!;
+    expect(ext.kind).toBe('xtream'); expect(String(ext.secret_enc)).not.toContain(XPASS); expect(String(ext.secret_enc).length).toBeGreaterThan(40);   // chiffré
+    expect(db.tables.device_activations![0]).toMatchObject({ source: 'external', connection_id: null, external_playlist_id: ext.id });
+    const e = await activations.entitlementFor(device, new Date());
+    expect(e.connectionId).toBe(ext.id);
+    const cats = await catalog.categories(e.connectionId!, 'live', null);                 // chaînes et catégories récupérées chez le panel
+    expect(cats.map((c) => c.name)).toEqual(expect.arrayContaining(['Sport']));
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');   // le client regarde
+    const dump = JSON.stringify([db.tables, await external.list('')]);
+    expect(dump).not.toContain(XPASS); expect(dump).not.toContain(XUSER);                 // ni en base (hors chiffré), ni dans les listes, ni dans l'audit
+  });
+
+  it('D2. Playlist invalide ou injoignable : refusée avant tout enregistrement ; chaque identifiant exigé ; confirmation de source obligatoire', async () => {
+    const { device } = await newDevice();
+    await expect(external.activate(ADMIN, direct(device, { password: 'mauvais' }) as never)).rejects.toThrow(/ne répond pas/);
+    await expect(external.activate(ADMIN, direct(device, { server: 'http://127.0.0.1:1' }) as never)).rejects.toThrow();
+    await expect(external.activate(ADMIN, direct(device, { confirmSourceAuthorized: false }) as never)).rejects.toThrow(/autorisée/);
+    await expect(external.activate(ADMIN, direct(device, { username: undefined }) as never)).rejects.toThrow();
+    expect(db.tables.external_playlists ?? []).toEqual([]); expect(db.tables.device_activations ?? []).toEqual([]);     // rien d'enregistré
+    expect((await external.validate(xt({ password: 'mauvais' }))).ok).toBe(false);
+  });
+
+  it('D3. M3U par URL et par fichier importé', async () => {
+    const a = (await newDevice()).device, b = (await newDevice()).device;
+    await external.activate(ADMIN, { kind: 'm3u', url: `${server()}/m3u/list.m3u`, confirmSourceAuthorized: true, device: { deviceId: a.device_id }, plan: 'monthly' } as never);
+    const content = `#EXTM3U\n#EXTINF:-1 group-title="Sport",Sport M3U\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/101.m3u8\n`;
+    await external.activate(ADMIN, { kind: 'm3u', content, confirmSourceAuthorized: true, device: { deviceId: b.device_id }, plan: 'trial', days: 1 } as never);
+    for (const d of [a, b]) {
+      const e = await activations.entitlementFor(d, new Date());
+      expect(e.entitled).toBe(true);
+      const items = await catalog.items(e.connectionId!, 'live', null, {});
+      expect(items.total).toBeGreaterThan(0);
+    }
+    expect(await connections.list()).toEqual([]);
+    expect((await external.list('')).map((x) => x.playlist?.kind).sort()).toEqual(['m3u', 'm3u']);
+  });
+
+  it('D4. Identification de l’appareil : Device ID, code court ou MAC (un seul suffit) ; inconnu, contradictoire, bloqué ou déjà actif = refusé', async () => {
+    const { device } = await newDevice(); const other = (await newDevice()).device;
+    await expect(external.activate(ADMIN, { ...xt(), device: {}, plan: 'monthly' } as never)).rejects.toThrow(/Device ID/);
+    await expect(external.activate(ADMIN, { ...xt(), device: { deviceId: 'inconnu-0000' }, plan: 'monthly' } as never)).rejects.toThrow(/Aucun appareil/);
+    await expect(external.activate(ADMIN, { ...xt(), device: { deviceId: device.device_id, activationCode: other.activation_code }, plan: 'monthly' } as never)).rejects.toThrow(/différents/);
+    await devices.setBlocked(ADMIN, other.id, true);
+    await expect(external.activate(ADMIN, { ...xt(), device: { activationCode: other.activation_code }, plan: 'monthly' } as never)).rejects.toThrow(/bloqué/);
+    await devices.setMac(ADMIN, device.id, 'aa-bb-cc-dd-ee-02');
+    await external.activate(ADMIN, { ...xt(), device: { mac: 'AA:BB:CC:DD:EE:02' }, plan: 'monthly' } as never);          // par MAC seule
+    await expect(external.activate(ADMIN, { ...xt(), device: { activationCode: device.activation_code.toLowerCase() }, plan: 'monthly' } as never)).rejects.toThrow(/déjà une activation/);
+    expect(db.tables.external_playlists!.length).toBe(1);
+  });
+
+  it('D5. Gestion : liste et recherche (MAC, Device ID), prolonger, renouveler, suspendre/réactiver, remplacer, transférer, révoquer + historique ; identifiants effacés à la révocation', async () => {
+    const { device } = await newDevice(); const to = (await newDevice()).device;
+    await devices.setMac(ADMIN, device.id, 'aa-bb-cc-dd-ee-03');
+    await external.activate(ADMIN, direct(device) as never, new Date());
+    const act = db.tables.device_activations![0]!; const id = act.id as string;
+    expect((await external.list('aa:bb:cc:dd:ee:03')).length).toBe(1); expect((await external.list(device.device_id)).length).toBe(1); expect((await external.list('zzz')).length).toBe(0);
+    const row = (await external.list(''))[0]!;
+    expect(row).toMatchObject({ plan: 'monthly', status: 'subscription_active', playlist: { kind: 'xtream' }, device: { mac: 'AA:BB:CC:DD:EE:03' } });
+    const end0 = Date.parse(String(act.ends_at));
+    await external.extend(ADMIN, id, { days: 10 }); expect(Date.parse(String(db.tables.device_activations![0]!.ends_at)) - end0).toBe(10 * DAY);
+    await external.renew(ADMIN, id, { kind: 'yearly' });
+    await external.suspend(ADMIN, id, 'test');
+    await expect(player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).rejects.toMatchObject({ response: { reason: 'no_access' } });
+    await external.reactivate(ADMIN, id);
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    // remplacement de la playlist : l'ancienne est effacée, la nouvelle fonctionne
+    const oldId = String(db.tables.device_activations![0]!.external_playlist_id);
+    await external.replace(ADMIN, id, xt({ label: 'Nouvelle ligne' }));
+    const now = db.tables.external_playlists!;
+    expect(now.find((p) => p.id === oldId)).toMatchObject({ secret_enc: '' }); expect(now.length).toBe(2);
+    expect((await player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    // transfert vers un autre appareil
+    await external.transfer(ADMIN, id, device.id, to.id);
+    await expect(player.play(device, { type: 'live', id: '101' }, ctx(), new Date())).rejects.toThrow();
+    expect((await player.play(to, { type: 'live', id: '101' }, ctx(), new Date())).playUrl).toContain('/play/');
+    // révocation : accès coupé immédiatement, identifiants effacés
+    const url = (await player.play(to, { type: 'live', id: '101' }, ctx(), new Date())).playUrl; const tok = tokenOf(url);
+    await external.revoke(ADMIN, id, 'fin');
+    await expect(player.play(to, { type: 'live', id: '101' }, ctx(), new Date())).rejects.toThrow();
+    await expect(ctl.play(tok, asRes(fakeRes()))).rejects.toThrow();                      // le jeton déjà émis est coupé aussi
+    expect(db.tables.external_playlists!.every((p) => p.secret_enc === '' && p.wiped_at)).toBe(true);
+    const actions = (await external.history(id)).map((h) => h.action);
+    expect(actions).toEqual(expect.arrayContaining(['activate_external', 'extend', 'renew', 'suspend', 'reactivate', 'replace_playlist', 'transfer', 'revoke']));
+    expect(JSON.stringify(db.tables.audit_logs)).not.toContain(XPASS);
+  });
+
+  it('D6. Indépendance : les opérations « activation directe » refusent une activation d’un autre parcours, et l’activation par connexion enregistrée refuse de changer la playlist d’une activation directe', async () => {
+    const c = await xtream(); const reg = (await newDevice()).device; const ext = (await newDevice()).device;
+    await activations.activate(ADMIN, { deviceUuid: reg.id, connectionId: c.id, kind: 'monthly', startsAt: at(-1000) }, T0);
+    const regAct = db.tables.device_activations![0]!.id as string;
+    await expect(external.suspend(ADMIN, regAct)).rejects.toThrow(/Activations IPTV/);   // parcours B non touché par C
+    await expect(external.revoke(ADMIN, regAct)).rejects.toThrow();
+    await external.activate(ADMIN, direct(ext) as never, new Date());
+    const extAct = db.tables.device_activations!.find((a) => a.source === 'external')!.id as string;
+    await expect(activations.edit(ADMIN, extAct, { connectionId: c.id })).rejects.toThrow(/playlist externe/);
+    expect(await connections.list()).toHaveLength(1);                                      // seule la connexion enregistrée du parcours B existe
+    expect((await activations.entitlementFor(reg, T0)).entitled).toBe(true);
+  });
+
+  it('D7. Sécurité réseau : une adresse interne (SSRF) est refusée, sans rien enregistrer', async () => {
+    (relay as unknown as { allowPrivate: boolean }).allowPrivate = false;   // comme en production : aucune adresse interne
+    const { device } = await newDevice();
+    for (const bad of [server(), 'http://169.254.169.254', 'http://10.0.0.5:8080', 'http://[::1]:80']) {
+      expect((await external.validate(xt({ server: bad }))).ok).toBe(false);
+      await expect(external.activate(ADMIN, direct(device, { server: bad }) as never)).rejects.toThrow();
+    }
+    expect((await external.validate({ kind: 'm3u', url: 'http://192.168.1.10/list.m3u', confirmSourceAuthorized: true })).ok).toBe(false);
+    expect(db.tables.external_playlists ?? []).toEqual([]);
   });
 });

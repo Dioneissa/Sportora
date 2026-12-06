@@ -75,6 +75,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
   const [bouqId, setBouqId] = useState('');
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
+  const [line, setLine] = useState({ on: false, kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', ok: false });
 
   const load = useCallback(() => api<View & { history: Event[] }>(`/admin/devices/${id}`).then((d) => { setV(d); setMac(d.device.mac ?? ''); setName(d.device.name ?? ''); }).catch((e) => setMsg({ ok: false, text: e.message })), [id]);
   useEffect(() => { void load(); }, [load]);
@@ -82,6 +83,25 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
   async function run(label: string, path: string, body?: unknown, method = 'POST') {
     try { await api(path, { method, body: body ?? {} }); setMsg({ ok: true, text: `${label} : effectué.` }); await load(); onChanged(); }
     catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+  }
+  /** Ligne déjà créée sur le panel : on la saisit ici, SPORTORA la chiffre, la teste, puis active l'appareil (une seule étape). */
+  async function activateWithLine() {
+    let createdId: string | null = null;
+    try {
+      const created = await api<{ id: string }>('/admin/iptv-connections', { method: 'POST', body: {
+        name: `Ligne ${v?.device.activationCode ?? 'appareil'} · ${new Date().toLocaleDateString('fr-FR')}`, kind: line.kind, delivery: 'auto', confirmSourceAuthorized: line.ok,
+        ...(line.kind === 'xtream' ? { server: line.server, username: line.username, password: line.password } : { url: line.url }),
+      } });
+      createdId = created.id;
+      const t = await api<{ ok: boolean; message: string }>(`/admin/iptv-connections/${createdId}/test`, { method: 'POST', body: {} });
+      if (!t.ok) throw new Error(`La ligne ne répond pas : ${t.message}`);
+      await api('/admin/activations', { method: 'POST', body: { deviceUuid: id, connectionId: createdId, bouquetId: bouqId || null, ...body } });
+      setLine({ ...line, password: '', url: '', ok: false });
+      setMsg({ ok: true, text: 'Ligne vérifiée et appareil activé.' }); createdId = null; await load(); onChanged();
+    } catch (e) {
+      if (createdId) await api(`/admin/iptv-connections/${createdId}`, { method: 'DELETE' }).catch(() => {}); // rien ne reste si la ligne est invalide ou l'activation refusée
+      setMsg({ ok: false, text: (e as Error).message });
+    }
   }
   if (!v) return <div className="card">{msg ? <p className="error">{msg.text}</p> : 'Chargement…'}</div>;
   const a = v.activation;
@@ -125,15 +145,38 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
       ) : <p className="muted">Aucune activation.</p>}
 
       <h4>Nouvelle activation</h4>
-      <p>
-        <select value={connId} onChange={(e) => setConnId(e.target.value)}><option value="">— connexion IPTV —</option>
-          {conns.filter((c) => c.is_active).map((c) => <option key={c.id} value={c.id}>{c.name} ({c.kind === 'xtream' ? 'Xtream' : 'M3U'})</option>)}</select>{' '}
-        <select value={bouqId} onChange={(e) => setBouqId(e.target.value)}><option value="">Tout le catalogue</option>
-          {bouquets.filter((b) => b.is_active).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>{' '}
-        <select value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>{' '}
-        {needsDays && <input type="number" min={1} max={3650} value={days} style={{ width: 80 }} onChange={(e) => setDays(Number(e.target.value))} />}{' '}
-        <button disabled={!connId} onClick={() => run('Activation', '/admin/activations', { deviceUuid: id, connectionId: connId, bouquetId: bouqId || null, ...body })}>Activer</button>
-      </p>
+      <p><label><input type="radio" checked={!line.on} onChange={() => setLine({ ...line, on: false })} /> Connexion déjà enregistrée</label>{' '}
+        <label><input type="radio" checked={line.on} onChange={() => setLine({ ...line, on: true })} /> Ligne existante du panel (identifiant, mot de passe, serveur ou URL M3U)</label></p>
+      {line.on ? (
+        <>
+          <p><select value={line.kind} onChange={(e) => setLine({ ...line, kind: e.target.value as 'xtream' | 'm3u' })}><option value="xtream">Xtream Codes</option><option value="m3u">M3U</option></select>{' '}
+            {line.kind === 'xtream' ? (
+              <>
+                <input placeholder="Serveur (http://hote:port)" style={{ width: 260 }} value={line.server} onChange={(e) => setLine({ ...line, server: e.target.value })} />{' '}
+                <input placeholder="Identifiant" autoComplete="off" value={line.username} onChange={(e) => setLine({ ...line, username: e.target.value })} />{' '}
+                <input placeholder="Mot de passe" type="password" autoComplete="new-password" value={line.password} onChange={(e) => setLine({ ...line, password: e.target.value })} />
+              </>
+            ) : <input placeholder="URL de la liste M3U" type="password" autoComplete="off" style={{ width: 380 }} value={line.url} onChange={(e) => setLine({ ...line, url: e.target.value })} />}</p>
+          <p><label><input type="checkbox" checked={line.ok} onChange={(e) => setLine({ ...line, ok: e.target.checked })} /> Je confirme que cette ligne est autorisée</label></p>
+          <p>
+            <select value={bouqId} onChange={(e) => setBouqId(e.target.value)}><option value="">Tout le catalogue</option>
+              {bouquets.filter((b) => b.is_active).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>{' '}
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>{' '}
+            {needsDays && <input type="number" min={1} max={3650} value={days} style={{ width: 80 }} onChange={(e) => setDays(Number(e.target.value))} />}{' '}
+            <button disabled={!line.ok || (line.kind === 'xtream' ? !line.server || !line.username || !line.password : !line.url)} onClick={activateWithLine}>Vérifier la ligne et activer</button></p>
+          <p className="muted small">La ligne est testée avant l&apos;activation, puis chiffrée : identifiant et mot de passe ne seront plus jamais réaffichés. Si le test échoue, rien n&apos;est enregistré.</p>
+        </>
+      ) : (
+        <p>
+          <select value={connId} onChange={(e) => setConnId(e.target.value)}><option value="">— connexion IPTV —</option>
+            {conns.filter((c) => c.is_active).map((c) => <option key={c.id} value={c.id}>{c.name} ({c.kind === 'xtream' ? 'Xtream' : 'M3U'})</option>)}</select>{' '}
+          <select value={bouqId} onChange={(e) => setBouqId(e.target.value)}><option value="">Tout le catalogue</option>
+            {bouquets.filter((b) => b.is_active).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>{' '}
+          <select value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>{' '}
+          {needsDays && <input type="number" min={1} max={3650} value={days} style={{ width: 80 }} onChange={(e) => setDays(Number(e.target.value))} />}{' '}
+          <button disabled={!connId} onClick={() => run('Activation', '/admin/activations', { deviceUuid: id, connectionId: connId, bouquetId: bouqId || null, ...body })}>Activer</button>
+        </p>
+      )}
       <p className="muted small">Un appareil n&apos;a qu&apos;une activation à la fois. Début et fin sont fixés par le serveur ; l&apos;expiration est appliquée à la seconde, sans tâche planifiée.</p>
 
       <h4>Historique</h4>

@@ -28,6 +28,16 @@ class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     _loadAccess();
+    widget.session?.requestTab.addListener(_openRequestedTab);
+  }
+
+  @override
+  void dispose() { widget.session?.requestTab.removeListener(_openRequestedTab); super.dispose(); }
+
+  /// Ouverture d'un onglet demandée ailleurs dans l'application (ex. IPTV juste après un test ou un paiement).
+  void _openRequestedTab() {
+    final t = widget.session?.requestTab.value;
+    if (t != null && mounted) { setState(() => _tab = t); widget.session!.requestTab.value = null; }
   }
 
   /// Relit l'état du compte auprès du serveur (démarre l'essai automatique s'il est dû). Sans effet si injoignable.

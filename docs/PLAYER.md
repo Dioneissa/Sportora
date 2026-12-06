@@ -41,3 +41,23 @@ Le plan gratuit Render ne convient pas à de la vidéo relayée (mise en veille,
 - Clé de l'appareil en `SharedPreferences` (non chiffré) ; un coffre sécurisé du système serait préférable.
 - EPG : Xtream (`get_short_epg`) seulement ; EPG XMLTV d'un M3U non lu → « Non disponible ».
 - Les droits d'appareil ne sont pas fusionnés avec le catalogue historique par compte (chaînes TV sous licence) : deux parcours distincts.
+
+## Offres IPTV, paiement et playlists externes (trois parcours indépendants)
+
+Les trois parcours partagent un seul moteur (`ActivationService.create`) : appareils, accès calculé à la requête, expiration, relais sécurisé. Ils ont chacun leur interface.
+
+| Parcours | Interface admin | Source de l'activation |
+|---|---|---|
+| A. Test automatique + abonnement payant | « Offres IPTV » | `trial_auto`, `payment` |
+| B. Activation manuelle d'une connexion enregistrée | « Activations IPTV », « Connexions et bouquets » | `admin` |
+| C. Activation directe d'une playlist externe | « Activation directe » | `external` |
+
+### C. Playlist externe
+- L'admin colle une ligne Xtream (serveur, identifiant, mot de passe) ou une URL/fichier M3U d'un panel externe, coche que la source est autorisée, puis « Vérifier ».
+- La playlist est testée chez le fournisseur **avant** tout stockage (échec = rien n'est enregistré), puis chiffrée (AES-256-GCM) dans `external_playlists`, hors du catalogue des connexions (migration `0012`).
+- Identification de l'appareil : Device ID, code court ou MAC (un seul suffit). Plans : test, mensuel, trimestriel, annuel, personnalisé, dates facultatives.
+- Opérations (toutes historisées dans `activation_events`, sans identifiants) : prolonger, renouveler, suspendre, réactiver, révoquer (efface les identifiants chiffrés et invalide les jetons de lecture), remplacer la playlist, transférer vers un autre appareil.
+- Sécurité : blocage SSRF des destinations privées, identifiants jamais renvoyés au front ni journalisés, aucun contournement de DRM.
+
+### Limites
+Pas de lecture automatique de la MAC (navigateur, iOS, Android récent) ; EPG limité aux sources Xtream ; pas de fournisseur de paiement réel (`PAYMENTS_MODE=simulated|off`) ; secret d'appareil stocké dans SharedPreferences ; démonstration réalisée sur un fournisseur local factice (tests D1–D7), pas sur un panel réel.

@@ -7,6 +7,7 @@ import { ActivationService } from './activation.service.js';
 import { CatalogService } from './catalog.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { DeviceService } from './device.service.js';
+import { OffersService, offerSchema } from './offers.service.js';
 
 type R = { user: AuthUser };
 const uuid = z.uuid();
@@ -23,7 +24,7 @@ const bouquetBody = z.object({ code: z.string().regex(/^[A-Z0-9_]{2,40}$/), name
 /** Gestion des activations IPTV. Lecture dès « support » ; toute action d'écriture est réservée aux administrateurs et historisée. */
 @Controller('admin')
 export class ActivationAdminController {
-  constructor(private readonly devices: DeviceService, private readonly activations: ActivationService, private readonly connections: ConnectionsService, private readonly catalog: CatalogService, private readonly db: SupabaseService) {}
+  constructor(private readonly devices: DeviceService, private readonly activations: ActivationService, private readonly connections: ConnectionsService, private readonly catalog: CatalogService, private readonly db: SupabaseService, private readonly offers: OffersService) {}
   private parse<T>(s: z.ZodType<T>, raw: unknown): T { const p = s.safeParse(raw); if (!p.success) throw new BadRequestException(p.error.issues[0]?.message ?? 'Paramètres invalides'); return p.data; }
 
   // ───────── appareils
@@ -68,7 +69,7 @@ export class ActivationAdminController {
   @MinRole('admin') @Get('device-trial')
   async trialGet() { return this.activations.trialSettings(); }
   @MinRole('admin') @Put('device-trial')
-  async trialPut(@Body() raw: unknown, @Req() r: R) { return this.activations.saveTrialSettings(r.user.id, this.parse(z.object({ enabled: z.boolean(), days: z.number().int().min(1).max(90), connectionId: uuid.nullable(), bouquetId: uuid.nullable(), ipDailyCap: z.number().int().min(1).max(1000).optional() }), raw)); }
+  async trialPut(@Body() raw: unknown, @Req() r: R) { return this.activations.saveTrialSettings(r.user.id, (({ connectionId, bouquetId, ...x }) => ({ ...x, connectionId: connectionId ?? null, bouquetId: bouquetId ?? null }))(this.parse(z.object({ enabled: z.boolean(), days: z.number().int().min(1).max(90), connectionId: uuid.nullish(), bouquetId: uuid.nullish(), ipDailyCap: z.number().int().min(1).max(1000).optional(), offerId: uuid.nullish() }), raw))); }
 
   // ───────── connexions (Xtream / M3U) : aucune réponse ne contient d'identifiant ni d'URL
   @MinRole('admin') @Get('iptv-connections')
@@ -90,6 +91,14 @@ export class ActivationAdminController {
     const t = z.enum(['live', 'movie', 'series']).safeParse(type); if (!t.success) throw new BadRequestException('Type invalide');
     return this.catalog.categories(id, t.data, null);
   }
+
+  // ───────── offres IPTV (essai gratuit et abonnements)
+  @MinRole('support') @Get('iptv-offers')
+  offersList() { return this.offers.list(); }
+  @MinRole('admin') @Post('iptv-offers')
+  createOffer(@Body() raw: unknown, @Req() r: R) { return this.offers.create(r.user.id, this.parse(offerSchema, raw)); }
+  @MinRole('admin') @Put('iptv-offers/:id')
+  updateOffer(@Param('id', new ParseUUIDPipe()) id: string, @Body() raw: unknown, @Req() r: R) { return this.offers.update(r.user.id, id, this.parse(offerSchema.omit({ code: true }), raw)); }
 
   // ───────── bouquets : ajoutables sans toucher au code
   @MinRole('support') @Get('bouquets')

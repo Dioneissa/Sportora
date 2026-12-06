@@ -80,6 +80,8 @@ export class FakeDb {
     iptv_connections: () => ({ is_active: true, delivery: 'auto', allowed_countries: [], blocked_countries: [] }),
     device_activations: () => ({ status: 'active', max_devices: 1 }),
     device_registry: () => ({ status: 'active' }),
+    payments: () => ({ status: 'pending' }),
+    iptv_offers: () => ({ is_active: false, features: [], max_devices: 1 }),
     bouquets: () => ({ is_active: true, category_filter: { live: [], movie: [], series: [] } }),
   };
   admin = { from: (t: string) => new Query(this, t) };

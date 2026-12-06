@@ -87,6 +87,19 @@ export class DeviceService {
       || (mac.length >= 4 && (d.mac_address ?? '').toLowerCase().replace(/[^0-9a-f]/g, '').includes(mac))).slice(0, limit);
   }
 
+  /** Identification EXACTE d'un appareil pour l'administration : Device ID, code court ou MAC (au moins un). Plusieurs identifiants doivent désigner le même appareil. */
+  async resolve(ids: { deviceId?: string | null; activationCode?: string | null; mac?: string | null }): Promise<DeviceRow | null> {
+    const found: DeviceRow[] = [];
+    const add = (d: unknown) => { if (d) found.push(d as DeviceRow); };
+    if (ids.deviceId?.trim()) add((await this.db.admin.from('device_registry').select(COLS).eq('device_id', ids.deviceId.trim()).maybeSingle()).data);
+    if (ids.activationCode?.trim()) add((await this.db.admin.from('device_registry').select(COLS).eq('activation_code', normalizeCode(ids.activationCode)).maybeSingle()).data);
+    const mac = normalizeMac(ids.mac ?? null);
+    if (mac) add((await this.db.admin.from('device_registry').select(COLS).eq('mac_address', mac).maybeSingle()).data);
+    if (found.length === 0) return null;
+    if (found.some((d) => d.id !== found[0]!.id)) throw new ConflictException("Ces identifiants désignent des appareils différents");
+    return found[0]!;
+  }
+
   async setMac(actor: string, id: string, mac: string | null) {
     const norm = normalizeMac(mac);
     if (mac && !norm) throw new ConflictException({ code: 'bad_mac', message: "Adresse MAC invalide (format AA:BB:CC:DD:EE:FF ; les adresses factices des téléphones sont refusées)" });

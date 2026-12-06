@@ -18,6 +18,8 @@ export interface ConnectionInput {
   name: string; kind: ConnectionKind; server?: string; username?: string; password?: string; url?: string; content?: string;
   delivery?: 'auto' | 'relay'; allowedCountries?: string[]; blockedCountries?: string[]; confirmSourceAuthorized: boolean;
 }
+export interface ExternalRow { id: string; label: string | null; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay'; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; wiped_at: string | null; secret_enc?: string; created_at: string }
+export const EXT_COLS = 'id,label,kind,host_hint,delivery,source_confirmed_at,last_checked_at,last_status,wiped_at,created_at';
 const PUBLIC_COLS = 'id,name,kind,host_hint,delivery,allowed_countries,blocked_countries,is_active,source_confirmed_at,last_checked_at,last_status,created_at';
 const MAX_M3U_FILE = 8_000_000;
 
@@ -40,6 +42,40 @@ export class ConnectionsService {
   private audit(actor: string, action: string, id: string, meta: Record<string, unknown>) {
     return this.db.admin.from('audit_logs').insert({ actor_id: actor, action, entity: 'iptv_connections', entity_id: id, meta });
   }
+
+  /** Construit et valide des secrets sans rien stocker (adresse contrôlée, format vérifié). */
+  buildSecrets(i: Pick<ConnectionInput, 'kind' | 'server' | 'username' | 'password' | 'url' | 'content'>): { secrets: ConnectionSecrets; host: string | null } {
+    if (i.kind === 'xtream') {
+      if (!i.server || !i.username || !i.password) throw new BadRequestException("Serveur, nom d'utilisateur et mot de passe sont requis");
+      try { const server = normalizeServer(i.server); return { secrets: { kind: 'xtream', server, username: i.username, password: i.password }, host: new URL(server).host }; }
+      catch (e) { throw new BadRequestException((e as Error).message); }
+    }
+    if (i.content) {
+      if (i.content.length > MAX_M3U_FILE) throw new BadRequestException('Fichier M3U trop volumineux');
+      if (!/^\s*#EXTM3U/i.test(i.content)) throw new BadRequestException("Ce fichier n'est pas une playlist M3U");
+      return { secrets: { kind: 'm3u', content: i.content }, host: null };
+    }
+    if (!i.url || !/^https?:\/\//i.test(i.url)) throw new BadRequestException("L'URL de la playlist doit commencer par http:// ou https://");
+    try { return { secrets: { kind: 'm3u', url: i.url }, host: new URL(i.url).host }; } catch { throw new BadRequestException('URL invalide'); }
+  }
+  /** Vérifie une source auprès du fournisseur SANS la stocker. Le résultat n'expose aucun identifiant. */
+  async probe(secrets: ConnectionSecrets): Promise<{ ok: boolean; message: string; details?: Record<string, unknown> }> {
+    try {
+      if (secrets.kind === 'xtream') {
+        const x = this.xtream(secrets);
+        const info = await x.info();
+        const cats = await x.categories('live').catch(() => []);
+        return { ok: info.active, message: info.active ? 'Connexion Xtream Codes valide' : `Compte ${info.status}`, details: { status: info.status, expiresAt: info.expiresAt, maxConnections: info.maxConnections, activeConnections: info.activeConnections, liveCategories: cats.length } };
+      }
+      const text = 'content' in secrets ? secrets.content : await (await this.fetcher(secrets.url)).text();
+      const r = parseM3u(text, (u) => u.slice(-8));
+      return r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, ignored: r.skipped } }
+        : { ok: false, message: 'Playlist vide ou illisible' };
+    } catch (e) {
+      return { ok: false, message: redact(e instanceof XtreamError ? e.message : 'Serveur injoignable ou adresse refusée') };
+    }
+  }
+  encryptFor(id: string, secrets: ConnectionSecrets): string { return this.box().encrypt(JSON.stringify(secrets), id); }
 
   async create(actor: string, i: ConnectionInput): Promise<ConnectionRow> {
     if (i.confirmSourceAuthorized !== true) throw new BadRequestException("Confirmez que cette connexion est une source autorisée");
@@ -79,10 +115,28 @@ export class ConnectionsService {
     return (data as unknown as ConnectionRow | null) ?? null;
   }
 
-  /** Déchiffre les secrets d'une connexion. À n'utiliser que pour parler au fournisseur. */
+  /** Playlist externe vue comme une connexion (même forme) : active tant que ses identifiants n'ont pas été effacés. Jamais listée dans le catalogue. */
+  private asConnection(e: ExternalRow): ConnectionRow {
+    return { id: e.id, name: e.label ?? 'Playlist externe', kind: e.kind, host_hint: e.host_hint, delivery: e.delivery, allowed_countries: [], blocked_countries: [],
+      is_active: !e.wiped_at && !!e.secret_enc, source_confirmed_at: e.source_confirmed_at, last_checked_at: e.last_checked_at, last_status: e.last_status, created_at: e.created_at };
+  }
+  /** Connexion du catalogue OU playlist externe (utilisé par le lecteur et l'affichage d'une activation ; les listes et offres n'y voient que le catalogue). */
+  async getAny(id: string): Promise<ConnectionRow | null> {
+    const c = await this.get(id);
+    if (c) return c;
+    const { data } = await this.db.admin.from('external_playlists').select(EXT_COLS).eq('id', id).maybeSingle();
+    return data ? this.asConnection(data as unknown as ExternalRow) : null;
+  }
+
+  /** Déchiffre les secrets d'une connexion (catalogue ou playlist externe). À n'utiliser que pour parler au fournisseur. */
   async secrets(id: string): Promise<{ row: ConnectionRow; secrets: ConnectionSecrets } | null> {
-    const { data } = await this.db.admin.from('iptv_connections').select(`${PUBLIC_COLS},secret_enc`).eq('id', id).maybeSingle();
-    if (!data) return null;
+    let data: unknown = (await this.db.admin.from('iptv_connections').select(`${PUBLIC_COLS},secret_enc`).eq('id', id).maybeSingle()).data;
+    if (!data) {
+      const ext = (await this.db.admin.from('external_playlists').select(`${EXT_COLS},secret_enc`).eq('id', id).maybeSingle()).data as (ExternalRow & { secret_enc: string }) | null;
+      if (!ext) return null;
+      if (!ext.secret_enc || ext.wiped_at) return null; // identifiants effacés : plus aucun accès
+      data = { ...this.asConnection(ext), secret_enc: ext.secret_enc };
+    }
     const { secret_enc, ...row } = data as unknown as ConnectionRow & { secret_enc: string };
     try { return { row, secrets: JSON.parse(this.box().decrypt(secret_enc, id)) as ConnectionSecrets }; }
     catch { throw new ServiceUnavailableException('Connexion illisible (clé de chiffrement modifiée ?)'); }

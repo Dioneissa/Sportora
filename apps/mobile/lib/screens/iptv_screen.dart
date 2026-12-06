@@ -3,6 +3,7 @@ import '../device_session.dart';
 import '../models/player.dart';
 import '../services/api_client.dart';
 import '../theme.dart';
+import '../widgets/iptv_offers.dart';
 import '../widgets/live_player.dart';
 import '../models/tv.dart';
 
@@ -27,16 +28,17 @@ class IptvScreen extends StatelessWidget {
                   ])
                 : const CircularProgressIndicator())));
           }
-          if (!a.entitled) return _Inactive(session: session, access: a);
+          if (!a.entitled) return _Inactive(api: api, session: session, access: a);
           return _Catalog(api: api, session: session, access: a);
         },
       );
 }
 
 class _Inactive extends StatelessWidget {
+  final ApiClient api;
   final DeviceSession session;
   final DeviceAccess access;
-  const _Inactive({required this.session, required this.access});
+  const _Inactive({required this.api, required this.session, required this.access});
 
   @override
   Widget build(BuildContext context) {
@@ -59,12 +61,7 @@ class _Inactive extends StatelessWidget {
           ]),
         ),
         const SizedBox(height: 16),
-        if (a.trialOffered)
-          FilledButton(
-            onPressed: session.busy ? null : session.getTrial,
-            child: Text(a.trialDays > 0 ? 'Obtenir mon test (${a.trialDays} ${a.trialDays > 1 ? 'jours' : 'jour'})' : 'Obtenir mon test'),
-          ),
-        if (a.trialDenied != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(a.trialDenied!, style: const TextStyle(color: AppColors.live))),
+        IptvOffersPanel(api: api, session: session, onActivated: () {}),
         if (session.error != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(session.error!, style: const TextStyle(color: AppColors.live))),
         const SizedBox(height: 10),
         OutlinedButton(onPressed: session.busy ? null : session.sync, child: const Text('Actualiser mon état')),

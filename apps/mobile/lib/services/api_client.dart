@@ -76,6 +76,20 @@ class ApiClient {
 
   Future<DeviceAccess> deviceTrial() async => DeviceAccess.fromJson(Map<String, dynamic>.from(await _send('POST', '/device/trial', null, {}) as Map));
 
+  Future<DeviceOffers> deviceOffers() async => DeviceOffers.fromJson(Map<String, dynamic>.from(await _get('/device/offers') as Map));
+
+  /// Choix d'une offre : crée un paiement en attente (le prix vient du serveur). L'accès n'est ouvert qu'après confirmation du paiement.
+  Future<PaymentStart> deviceCheckout(String offerCode) async {
+    final r = Map<String, dynamic>.from(await _send('POST', '/device/checkout', null, {'offerCode': offerCode}) as Map);
+    return PaymentStart(paymentId: r['paymentId'] as String, offer: (r['offer'] ?? '') as String, amountCents: (r['amountCents'] as num?)?.toInt() ?? 0, currency: (r['currency'] ?? '') as String, test: r['test'] == true);
+  }
+
+  /// Paiement de TEST (aucun argent) : disponible seulement quand le serveur est en mode simulé. Renvoie l'état d'accès relu après confirmation.
+  Future<({String status, DeviceAccess access})> deviceSimulate(String paymentId, bool success) async {
+    final r = Map<String, dynamic>.from(await _send('POST', '/device/payments/$paymentId/simulate', null, {'outcome': success ? 'success' : 'failure'}) as Map);
+    return (status: (r['status'] ?? '') as String, access: DeviceAccess.fromJson(Map<String, dynamic>.from(r['access'] as Map)));
+  }
+
   Future<List<PlayerCategory>> playerCategories(String type) async =>
       ((await _get('/player/categories', {'type': type})) as List).map((e) => PlayerCategory.fromJson(Map<String, dynamic>.from(e as Map))).toList();
 

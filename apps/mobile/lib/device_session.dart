@@ -13,7 +13,15 @@ import 'services/api_client.dart';
 /// Limite assumée : la clé est conservée dans SharedPreferences (non chiffré). Un stockage sécurisé du système serait préférable.
 class DeviceSession extends ChangeNotifier with WidgetsBindingObserver {
   final ApiClient api;
-  DeviceSession(this.api);
+  DeviceSession(this.api) { current = this; }
+
+  /// Applique un état d'accès déjà relu par le serveur (après un test ou un paiement).
+  void applyAccess(DeviceAccess a) { access = a; error = null; notifyListeners(); }
+
+  /// Session de l'appareil, accessible depuis n'importe quel écran (fenêtre d'accès, onglet IPTV). Null dans les tests qui n'en ont pas besoin.
+  static DeviceSession? current;
+  /// Demande d'ouverture d'un onglet de la navigation principale (ex. 5 = IPTV après un test ou un paiement).
+  final ValueNotifier<int?> requestTab = ValueNotifier<int?>(null);
 
   DeviceAccess? access;
   String? error;

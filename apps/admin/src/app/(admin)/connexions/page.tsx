@@ -5,7 +5,6 @@ import { api } from '@/lib/api';
 interface Conn { id: string; name: string; kind: 'xtream' | 'm3u'; is_active: boolean; host_hint?: string | null; delivery: string; last_checked_at?: string | null; last_status?: string | null }
 interface Cat { id: string; name: string }
 interface Bouquet { id: string; code: string; name: string; description: string | null; is_active: boolean; category_filter: { live?: string[]; movie?: string[]; series?: string[] } | null }
-interface Trial { enabled: boolean; days: number; connectionId: string | null; bouquetId: string | null; ipDailyCap: number }
 type Msg = { ok: boolean; text: string } | null;
 const fmt = (s?: string | null) => (s ? new Date(s).toLocaleString('fr-FR') : 'Non disponible');
 
@@ -13,12 +12,11 @@ const fmt = (s?: string | null) => (s ? new Date(s).toLocaleString('fr-FR') : 'N
 export default function Connexions() {
   const [conns, setConns] = useState<Conn[]>([]);
   const [bouquets, setBouquets] = useState<Bouquet[]>([]);
-  const [trial, setTrial] = useState<Trial | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const load = useCallback(async () => {
     try {
-      const [c, b, t] = await Promise.all([api<Conn[]>('/admin/iptv-connections'), api<Bouquet[]>('/admin/bouquets'), api<Trial>('/admin/device-trial')]);
-      setConns(c); setBouquets(b); setTrial(t);
+      const [c, b] = await Promise.all([api<Conn[]>('/admin/iptv-connections'), api<Bouquet[]>('/admin/bouquets')]);
+      setConns(c); setBouquets(b);
     } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -45,18 +43,7 @@ export default function Connexions() {
       </tbody></table>
       <NewConnection onDone={(t) => { setMsg({ ok: true, text: t }); void load(); }} onError={(t) => setMsg({ ok: false, text: t })} />
 
-      <h3>Test automatique des appareils (« Obtenir mon test »)</h3>
-      {trial && (
-        <div className="card">
-          <p><label><input type="checkbox" checked={trial.enabled} onChange={(e) => setTrial({ ...trial, enabled: e.target.checked })} /> Proposer le test automatique</label></p>
-          <p>Durée (jours) : <input type="number" min={1} max={90} value={trial.days} style={{ width: 70 }} onChange={(e) => setTrial({ ...trial, days: Number(e.target.value) })} />{' '}
-            Connexion : <select value={trial.connectionId ?? ''} onChange={(e) => setTrial({ ...trial, connectionId: e.target.value || null })}><option value="">— choisir —</option>{conns.filter((c) => c.is_active).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{' '}
-            Bouquet : <select value={trial.bouquetId ?? ''} onChange={(e) => setTrial({ ...trial, bouquetId: e.target.value || null })}><option value="">Tout le catalogue</option>{bouquets.filter((b) => b.is_active).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>{' '}
-            Max par IP et par jour : <input type="number" min={1} max={1000} value={trial.ipDailyCap} style={{ width: 70 }} onChange={(e) => setTrial({ ...trial, ipDailyCap: Number(e.target.value) })} /></p>
-          <p className="muted small">Un seul test par appareil. Désactivé par défaut. Sans connexion choisie, aucun test n&apos;est proposé.</p>
-          <button onClick={() => act('Réglages', () => api('/admin/device-trial', { method: 'PUT', body: trial }))}>Enregistrer</button>
-        </div>
-      )}
+      <p className="muted small">Le test gratuit automatique et les abonnements se règlent dans « Offres IPTV ».</p>
 
       <h3>Bouquets</h3>
       <p className="muted small">Un bouquet filtre les catégories visibles par un appareil (STANDARD, EAGLE_LITE, EAGLE_ARABIC, EAGLE_FRENCH…). Vide = tout le catalogue. Ajout possible sans toucher au code.</p>

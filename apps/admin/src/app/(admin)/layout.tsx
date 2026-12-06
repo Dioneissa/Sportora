@@ -17,6 +17,8 @@ function Shell({ children }: { children: ReactNode }) {
     { href: '/clients', label: 'Clients et statuts', min: 'support' },
     { href: '/acces', label: 'Essai et offres', min: 'admin' },
     { href: '/appareils', label: 'Activations IPTV', min: 'support' },
+    { href: '/externe', label: 'Activation directe', min: 'support' },
+    { href: '/offres', label: 'Offres IPTV', min: 'admin' },
     { href: '/connexions', label: 'Connexions et bouquets', min: 'admin' },
     { href: '/premium', label: 'Abonnés Premium', min: 'admin' },
     ...RESOURCE_VIEWS.map((r): Link_ => ({ href: `/r/${r.name}`, label: r.title, min: r.min })),
