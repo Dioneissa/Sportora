@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:chewie/chewie.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:video_player/video_player.dart';
 import '../models/tv.dart';
 import '../services/failover.dart';
@@ -36,6 +37,7 @@ class _LivePlayerState extends State<LivePlayer> {
   ChewieController? _chewie;
   Object? _loadError;
   bool _loading = true, _gaveUp = false;
+  String? _refusal; // code HTTP renvoyé par le fournisseur quand il refuse la lecture
   String? _status;
   int _index = 0;
   int _gen = 0; // invalide les opérations asynchrones d'une session de lecture abandonnée
@@ -55,7 +57,7 @@ class _LivePlayerState extends State<LivePlayer> {
     final gen = ++_gen;
     await _release();
     if (!mounted) return;
-    setState(() { _loading = true; _loadError = null; _gaveUp = false; _status = null; });
+    setState(() { _loading = true; _loadError = null; _gaveUp = false; _refusal = null; _status = null; });
     try {
       final s = await widget.load();
       if (!mounted || gen != _gen) return;
@@ -159,9 +161,21 @@ class _LivePlayerState extends State<LivePlayer> {
     } finally { _handling = false; }
   }
 
+  /// Demande au relais pourquoi la lecture échoue : il indique seulement le code du fournisseur, jamais d'identifiants.
+  Future<String?> _probeRefusal() async {
+    try {
+      final s = _index < _sources.length ? _sources[_index] : null;
+      if (s == null || s.protocol != 'hls') return null;
+      final r = await http.get(Uri.parse(s.url)).timeout(const Duration(seconds: 8));
+      final m = RegExp(r'^provider_refused:(\d{3})$').firstMatch(r.body.trim());
+      return m?.group(1);
+    } catch (_) { return null; }
+  }
+
   Future<void> _giveUp(int gen) async {
     await _release();
-    if (mounted && gen == _gen) setState(() { _loading = false; _gaveUp = true; });
+    final refusal = await _probeRefusal();
+    if (mounted && gen == _gen) setState(() { _loading = false; _gaveUp = true; _refusal = refusal; });
   }
 
   void _switchTo(int i) { _gen++; final gen = _gen; _handling = false; unawaited(_open(i, gen)); }
@@ -174,7 +188,10 @@ class _LivePlayerState extends State<LivePlayer> {
       final b = widget.errorBuilder;
       return b != null ? b(context, _loadError!, _boot) : _message('$_loadError', _boot);
     }
-    if (_gaveUp) return _message('Aucune source lisible pour le moment. Le reste de l’application fonctionne normalement.', _boot);
+    if (_gaveUp) {
+      if (_refusal != null) return _message('Le fournisseur IPTV refuse la lecture de cette ligne (HTTP $_refusal). Contactez votre revendeur ; le reste de l’application fonctionne normalement.', _boot);
+      return _message('Aucune source lisible pour le moment. Le reste de l’application fonctionne normalement.', _boot);
+    }
     if (_loading || _chewie == null) {
       return _box(Column(mainAxisSize: MainAxisSize.min, children: [
         const CircularProgressIndicator(),
