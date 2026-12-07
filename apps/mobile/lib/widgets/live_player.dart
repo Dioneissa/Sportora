@@ -31,7 +31,7 @@ class LivePlayer extends StatefulWidget {
 }
 
 class _LivePlayerState extends State<LivePlayer> {
-  static const _openTimeout = Duration(seconds: 20);
+  static const _openTimeout = Duration(seconds: 40); // un fournisseur lent (≈2 s par requête relayée) ne doit pas être pris pour une panne
   static const _stallLimit = Duration(seconds: 15);
 
   List<PlayableSource> _sources = const [];

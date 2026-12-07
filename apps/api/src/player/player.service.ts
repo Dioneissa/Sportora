@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { IptvRelayService, type ConnectionPlayback } from '../iptv/iptv-relay.service.js';
 import type { PlaybackClaims } from '../iptv/playback-token.js';
 import { ActivationService } from './activation.service.js';
@@ -15,6 +15,7 @@ export interface PlayContext { origin: string; country: string | null; platform:
 /** Lecture d'un contenu d'une connexion IPTV : vérifie l'accès de l'appareil, émet une URL SPORTORA à jeton (jamais l'URL ni les identifiants du fournisseur). */
 @Injectable()
 export class PlayerService {
+  private readonly log = new Logger('Player');
   constructor(
     private readonly relay: IptvRelayService, private readonly activations: ActivationService, private readonly connections: ConnectionsService,
     private readonly catalog: CatalogService, private readonly devices: DeviceService,
@@ -37,7 +38,10 @@ export class PlayerService {
 
     // L'élément doit exister ET appartenir au bouquet de l'appareil.
     const baseType: XType = req.type === 'episode' ? 'series' : req.type;
+    const t0 = Date.now();
     const item = await this.catalog.find(ent.connectionId, baseType, req.type === 'episode' ? (req.seriesId ?? '') : req.id, ent.bouquetId);
+    const dt = Date.now() - t0;
+    if (dt > 1000) this.log.warn(`catalogue lu en ${dt} ms (cache froid) avant lecture`);
     if (!item) throw new NotFoundException('Contenu introuvable dans votre bouquet');
 
     let ext: string | null = null; let kind: 'hls' | 'media' = 'media';

@@ -26,7 +26,7 @@ class DesktopLivePlayer extends StatefulWidget {
 }
 
 class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
-  static const _openTimeout = Duration(seconds: 20);
+  static const _openTimeout = Duration(seconds: 40); // un fournisseur lent (≈2 s par requête relayée) ne doit pas être pris pour une panne
   Player? _player;
   VideoController? _video;
   StreamSubscription<String>? _errSub;

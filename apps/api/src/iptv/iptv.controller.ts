@@ -109,7 +109,8 @@ export class IptvController {
   private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: { direct: boolean; secrets: string[] }) {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
-    try { up = await this.relay.fetchUpstream(url, range); } catch (e) { this.trace('amont injoignable', url, (e as Error)?.message?.slice(0, 80) ?? 'erreur'); res.status(502).end(); return; }
+    const t0 = Date.now();
+    try { up = await this.relay.fetchUpstream(url, range); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) { this.trace('amont injoignable', url, (e as Error)?.message?.slice(0, 80) ?? 'erreur'); res.status(502).end(); return; }
     if (!up.res.ok && up.res.status !== 206) { this.trace(up.finalUrl === url ? 'amont refuse (1re demande)' : 'amont refuse (après redirection)', up.finalUrl, up.res.status); await up.res.body?.cancel(); if (up.res.status === 404) { res.status(404).end(); return; } res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_refused:${up.res.status}`); return; }
 
     const ctype = up.res.headers.get('content-type');
