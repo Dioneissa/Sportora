@@ -22,7 +22,7 @@ export interface DeviceTrialSettings { enabled: boolean; days: number; connectio
   /** connection : connexion/offre déjà enregistrée ; panel : une ligne de test neuve est créée chez le panel à chaque demande. */
   source: 'connection' | 'panel'; panelPackageId: string | null; panelTemplateId: string | null; panelCountry: string | null }
 export type TrialState = 'available' | 'active' | 'used' | 'not_new' | 'blocked' | 'ip_limit' | 'not_configured';
-export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit' | 'panel_error' | 'busy';
+export type TrialDenialReason = 'blocked' | 'disabled' | 'no_connection' | 'already_had_trial' | 'not_new' | 'ip_limit' | 'panel_error' | 'busy' | 'web_unsupported';
 const TRIAL_TEXT: Record<TrialDenialReason, string> = {
   blocked: 'Cet appareil est bloqué. Contactez votre revendeur.',
   disabled: "L'essai gratuit n'est pas proposé pour le moment.",
@@ -31,6 +31,7 @@ const TRIAL_TEXT: Record<TrialDenialReason, string> = {
   not_new: "Cet appareil a déjà eu un abonnement : l'essai gratuit est réservé aux nouveaux appareils.",
   panel_error: "Le test n'a pas pu être créé pour le moment. Réessayez dans quelques minutes.",
   busy: 'Votre test est en cours de création. Patientez quelques secondes puis actualisez.',
+  web_unsupported: "L'essai gratuit n'est pas proposé sur le navigateur : utilisez l'application ou demandez un code d'activation à votre revendeur.",
   ip_limit: "Trop d'essais ont été activés depuis ce réseau aujourd'hui. Réessayez plus tard ou abonnez-vous.",
 };
 export interface ActivateInput {
@@ -136,6 +137,7 @@ export class ActivationService {
     const a = data as unknown as ActivationRow;
     const link = await this.db.admin.from('activation_devices').insert({ activation_id: a.id, device_uuid: device.id, linked_at: now.toISOString() });
     if (link.error) { await this.db.admin.from('device_activations').delete().eq('id', a.id); return null; } // course : on retire l'activation orpheline
+    if (i.kind === 'trial' && device.fingerprint) await this.db.admin.from('device_fingerprints').upsert({ fingerprint: device.fingerprint, platform: device.platform, trial_used_at: now.toISOString() }, { onConflict: 'fingerprint' } as never);
     await this.devices.event(a.id, device.id, i.action, i.createdBy, { kind: i.kind, endsAt: a.ends_at, bouquetId: i.bouquetId, maxDevices: i.maxDevices, source: i.source, offerId: i.offerId ?? null });
     return a;
   }
@@ -156,8 +158,16 @@ export class ActivationService {
     if (!device) return { state: 'available', message: null, days, plan, panel };
     if (device.status === 'blocked') return no('blocked', 'blocked');
     if ((await this.entitlementFor(device, now)).entitled) return { state: 'active', message: null, days, plan: null };
+    // Le navigateur n'offre aucun identifiant persistant : pas d'essai automatique (activation par code uniquement).
+    if (device.platform === 'web') return no('not_new', 'web_unsupported');
     // Historique : un appareil n'a droit qu'à un essai, et seulement s'il n'a jamais eu d'abonnement.
-    const { data: past } = await this.db.admin.from('activation_devices').select('activation_id').eq('device_uuid', device.id);
+    // Les autres Device ID de la même empreinte (réinstallations) comptent comme le même appareil physique.
+    const sameDevice = [device.id, ...(device.fingerprint ? (await this.devices.siblings(device.fingerprint, device.id)).map((d) => d.id) : [])];
+    if (device.fingerprint) {
+      const { data: led } = await this.db.admin.from('device_fingerprints').select('trial_used_at').eq('fingerprint', device.fingerprint).maybeSingle();
+      if ((led as { trial_used_at: string | null } | null)?.trial_used_at) return no('used', 'already_had_trial');
+    }
+    const { data: past } = await this.db.admin.from('activation_devices').select('activation_id').in('device_uuid', sameDevice);
     const ids = ((past ?? []) as { activation_id: string }[]).map((r) => r.activation_id);
     if (ids.length > 0) {
       const { data: acts } = await this.db.admin.from('device_activations').select('id,kind').in('id', ids);
@@ -166,7 +176,7 @@ export class ActivationService {
       if (kinds.length > 0) return no('not_new', 'not_new');
     }
     const ipHash = this.devices.hashIp(ip);
-    if (ipHash) {
+    if (ipHash && !device.fingerprint) {   // l'adresse IP ne bloque que les appareils sans empreinte : plusieurs appareils légitimes derrière une même box restent éligibles
       const { data } = await this.db.admin.from('device_activations').select('id').eq('ip_hash', ipHash).gte('created_at', new Date(now.getTime() - 86_400_000).toISOString()).limit(s.ipDailyCap + 1);
       if ((data ?? []).length >= s.ipDailyCap) return no('ip_limit', 'ip_limit');
     }
@@ -371,6 +381,13 @@ export class ActivationService {
     await this.db.admin.from('activation_devices').update({ unlinked_at: now.toISOString() }).eq('activation_id', activationId).eq('device_uuid', fromDeviceUuid).is('unlinked_at', null);
     const r = await this.db.admin.from('activation_devices').insert({ activation_id: activationId, device_uuid: toDeviceUuid, linked_at: now.toISOString() });
     if (r.error) throw new BadRequestException('Transfert impossible : le nouvel appareil est déjà rattaché');
+    // L'historique d'essai suit le matériel, jamais le transfert : si l'ancien appareil a consommé un essai, le nouveau est marqué comme tel.
+    const from = await this.devices.byId(fromDeviceUuid);
+    if (from?.fingerprint && to.fingerprint && from.fingerprint !== to.fingerprint) {
+      const { data: led } = await this.db.admin.from('device_fingerprints').select('trial_used_at').eq('fingerprint', from.fingerprint).maybeSingle();
+      const used = (led as { trial_used_at: string | null } | null)?.trial_used_at;
+      if (used) await this.db.admin.from('device_fingerprints').upsert({ fingerprint: to.fingerprint, platform: to.platform, trial_used_at: used }, { onConflict: 'fingerprint' } as never);
+    }
     await this.devices.event(activationId, fromDeviceUuid, 'transfer', actor, { to: toDeviceUuid });
     await this.devices.event(activationId, toDeviceUuid, 'transfer', actor, { from: fromDeviceUuid });
   }

@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:http/http.dart' as http;
 import '../models/access.dart';
 import '../models/models.dart';
@@ -28,7 +28,9 @@ class ApiClient {
   final String? deviceId;
   /// Clé secrète de l'appareil (reçue une fois à l'enregistrement) : prouve que la requête vient bien de cet appareil.
   String? deviceSecret;
-  String get platformName => defaultTargetPlatform.name;
+  String get platformName => kIsWeb ? 'web' : defaultTargetPlatform.name;   // le navigateur n'a pas d'identifiant matériel : le serveur n'y accorde pas d'essai automatique
+  /// Empreinte matérielle (voir hardware_fingerprint.dart), envoyée à l'enregistrement et, pour les anciennes installations, en en-tête.
+  String? fingerprint;
 
   ApiClient({required this.baseUrl, http.Client? client, TokenProvider? token, this.deviceId})
       : _http = client ?? http.Client(),
@@ -42,7 +44,7 @@ class ApiClient {
     final t = _token();
     try {
       final req = http.Request(method, uri)
-        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, 'X-Device-Secret': ?deviceSecret, 'X-Device-Platform': defaultTargetPlatform.name, if (body != null) 'Content-Type': 'application/json'});
+        ..headers.addAll({'Authorization': ?(t == null ? null : 'Bearer $t'), 'X-Device-Id': ?deviceId, 'X-Device-Secret': ?deviceSecret, 'X-Device-Platform': defaultTargetPlatform.name, 'X-Device-Fingerprint': ?fingerprint, if (body != null) 'Content-Type': 'application/json'});
       if (body != null) req.body = jsonEncode(body);
       final res = await http.Response.fromStream(await _http.send(req).timeout(const Duration(seconds: 15)));
       if (res.statusCode == 200 || res.statusCode == 201) return jsonDecode(utf8.decode(res.bodyBytes));
@@ -68,7 +70,7 @@ class ApiClient {
 
   // ---------- Lecteur IPTV (appareil activé) ----------
   Future<({String secret, String? code})> deviceRegister({String? platform}) async {
-    final r = Map<String, dynamic>.from(await _send('POST', '/device/register', null, {'deviceId': deviceId, 'platform': ?platform}) as Map);
+    final r = Map<String, dynamic>.from(await _send('POST', '/device/register', null, {'deviceId': deviceId, 'platform': ?platform, 'fingerprint': ?fingerprint}) as Map);
     return (secret: r['deviceSecret'] as String, code: r['activationCode'] as String?);
   }
 

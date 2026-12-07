@@ -111,7 +111,9 @@ export class ExternalService {
   async codeInfo(raw: string, now = new Date()) {
     const d = await this.devices.lookupCode(raw, now);
     const e = await this.activations.entitlementFor(d, now);
+    const prev = d.reinstall_of ? await this.devices.byId(d.reinstall_of) : null;
     return {
+      reinstallOf: prev ? { deviceId: prev.device_id, deviceUuid: prev.id } : null,   // réinstallation probable : l'administrateur peut transférer l'activation de l'ancien appareil
       code: d.activation_code, codeExpiresAt: d.code_expires_at, deviceUuid: d.id, deviceId: d.device_id, mac: d.mac_address, platform: d.platform, name: d.name,
       firstSeenAt: d.first_seen_at, lastSeenAt: d.last_seen_at, blocked: d.status === 'blocked', status: e.status, entitled: e.entitled,
       alreadyActive: !!e.activation && ['subscription_active', 'suspended', 'scheduled'].includes(e.status),

@@ -3,6 +3,7 @@ import 'widgets/desktop_player_stub.dart' if (dart.library.io) 'widgets/desktop_
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'device_id.dart';
+import 'hardware_fingerprint.dart';
 import 'device_session.dart';
 import 'screens/shell.dart';
 import 'services/api_client.dart';
@@ -19,6 +20,7 @@ Future<void> main() async {
     deviceId: await loadDeviceId(),
     token: () => Config.authEnabled ? Supabase.instance.client.auth.currentSession?.accessToken : null,
   );
+  api.fingerprint = await loadHardwareFingerprint();
   final session = DeviceSession(api);
   session.start(); // enregistrement + synchronisation de l'appareil, sans bloquer le démarrage
   runApp(SportoraApp(api: api, session: session));

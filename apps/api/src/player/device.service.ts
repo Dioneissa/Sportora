@@ -1,13 +1,13 @@
 import { ConflictException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { DEVICE_ID_RE, generateActivationCode, generateDeviceSecret, hashDeviceSecret, normalizeCode, normalizeMac, secretMatches } from './device-rules.js';
 
 export interface DeviceRow {
   id: string; device_id: string; secret_hash: string; activation_code: string; mac_address: string | null; name: string | null; platform: string | null;
-  status: 'active' | 'blocked'; code_expires_at: string | null; last_ip_hash: string | null; user_id: string | null; first_seen_at: string; last_seen_at: string;
+  status: 'active' | 'blocked'; code_expires_at: string | null; fingerprint: string | null; reinstall_of: string | null; last_ip_hash: string | null; user_id: string | null; first_seen_at: string; last_seen_at: string;
 }
-const COLS = 'id,device_id,secret_hash,activation_code,mac_address,name,platform,status,code_expires_at,last_ip_hash,user_id,first_seen_at,last_seen_at';
+const COLS = 'id,device_id,secret_hash,activation_code,mac_address,name,platform,status,code_expires_at,fingerprint,reinstall_of,last_ip_hash,user_id,first_seen_at,last_seen_at';
 type Headers = Record<string, string | string[] | undefined>;
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
@@ -20,36 +20,54 @@ export class DeviceService {
     this.salt = process.env.ACCESS_HASH_SECRET ?? createHash('sha256').update(`devices:${process.env.SUPABASE_SERVICE_ROLE_KEY ?? 'dev'}`).digest('hex');
   }
 
-  /** Validité d'un code d'activation, en heures (réglage `activation_code`, 168 h par défaut). */
-  async codeTtlHours(): Promise<number> {
-    const { data } = await this.db.admin.from('app_settings').select('value').eq('key', 'activation_code').maybeSingle();
-    const h = Number(((data as { value?: { ttl_hours?: number } } | null)?.value ?? {}).ttl_hours);
-    return Number.isFinite(h) && h >= 1 && h <= 8760 ? Math.round(h) : 168;
+  // Le code d'activation d'un appareil n'expire jamais et n'est jamais régénéré par une synchronisation, un build ou une mise à jour :
+  // il ne change qu'une fois consommé par une activation (l'ancien code est alors retiré pour toujours).
+
+  /**
+   * Identifiant plateforme (Windows MachineGuid, ANDROID_ID, clé Trousseau iOS) → empreinte HMAC, ou null s'il est absent, mal formé ou connu comme factice
+   * (valeurs partagées par des émulateurs ou des box bas de gamme). Un appareil sans empreinte valide est traité comme sans empreinte.
+   */
+  fingerprintOf(raw: string | null | undefined): string | null {
+    const v = (raw ?? '').trim();
+    if (v.length < 12 || v.length > 200 || !/^[!-~]+$/.test(v)) return null;
+    const core = v.slice(v.indexOf(':') + 1).toLowerCase().replace(/[-{}]/g, '');
+    if (core.length < 8 || /^(.)\1+$/.test(core) || ['9774d56d682e549c', 'unknown', 'null', 'undefined', 'androidid', 'android_id'].includes(core)) return null;
+    return createHmac('sha256', this.salt).update(`fp:${v}`).digest('hex');
   }
-  async setCodeTtlHours(actor: string, hours: number) {
-    await this.db.admin.from('app_settings').upsert({ key: 'activation_code', value: { ttl_hours: hours }, updated_by: actor, updated_at: new Date().toISOString() }, { onConflict: 'key' } as never);
-    await this.db.admin.from('audit_logs').insert({ actor_id: actor, action: 'update', entity: 'app_settings', entity_id: 'activation_code', meta: { ttl_hours: hours } });
+  /** Autres appareils connus avec la même empreinte (réinstallations). */
+  async siblings(fp: string, exceptId?: string): Promise<DeviceRow[]> {
+    const { data } = await this.db.admin.from('device_registry').select(COLS).eq('fingerprint', fp).order('first_seen_at', { ascending: true });
+    return ((data ?? []) as unknown as DeviceRow[]).filter((d) => d.id !== exceptId);
   }
-  private async codeExpiry(now: Date) { return new Date(now.getTime() + (await this.codeTtlHours()) * 3_600_000).toISOString(); }
-  private codeExpired(d: DeviceRow, now: Date) { return !!d.code_expires_at && Date.parse(d.code_expires_at) <= now.getTime(); }
+  /** Rattache l'empreinte à un appareil qui n'en avait pas (anciennes installations). Jamais remplacée si déjà présente. */
+  async bindFingerprint(d: DeviceRow, raw: string | null | undefined): Promise<void> {
+    if (d.fingerprint) return;
+    const fp = this.fingerprintOf(raw); if (!fp) return;
+    const sib = (await this.siblings(fp, d.id))[0];
+    await this.db.admin.from('device_registry').update({ fingerprint: fp, reinstall_of: d.reinstall_of ?? sib?.id ?? null }).eq('id', d.id).is('fingerprint', null);
+    d.fingerprint = fp; if (sib && !d.reinstall_of) d.reinstall_of = sib.id;
+    if (sib) await this.event(null, d.id, 'reinstall_suspected', null, { of: sib.device_id });
+  }
 
   private ipHash(ip: string | null | undefined) { return ip ? createHash('sha256').update(`${this.salt}:ip:${ip}`).digest('hex') : null; }
   hashIp(ip: string | null | undefined) { return this.ipHash(ip); }
 
   /** Première ouverture : crée l'appareil et remet la clé secrète (une seule fois). Un Device ID déjà connu ne peut pas être ré-enregistré. */
-  async register(input: { deviceId: string; name?: string | null; platform?: string | null; mac?: string | null }, ip: string | null, now = new Date()): Promise<{ device: DeviceRow; secret: string }> {
+  async register(input: { deviceId: string; name?: string | null; platform?: string | null; mac?: string | null; fingerprint?: string | null }, ip: string | null, now = new Date()): Promise<{ device: DeviceRow; secret: string }> {
     if (!DEVICE_ID_RE.test(input.deviceId)) throw new ConflictException({ code: 'bad_device_id', message: "Identifiant d'appareil invalide" });
     const secret = generateDeviceSecret();
+    const fp = this.fingerprintOf(input.fingerprint), sib = fp ? (await this.siblings(fp))[0] : undefined;
     for (let attempt = 0; attempt < 6; attempt++) {
       const row = {
         device_id: input.deviceId, secret_hash: hashDeviceSecret(secret), activation_code: generateActivationCode(), mac_address: normalizeMac(input.mac ?? null),
         name: input.name?.trim().slice(0, 80) || null, platform: input.platform?.trim().slice(0, 40) || null, last_ip_hash: this.ipHash(ip),
-        first_seen_at: now.toISOString(), last_seen_at: now.toISOString(), code_expires_at: await this.codeExpiry(now),
+        first_seen_at: now.toISOString(), last_seen_at: now.toISOString(), code_expires_at: null, fingerprint: fp, reinstall_of: sib?.id ?? null,
       };
       const { data, error } = await this.db.admin.from('device_registry').insert(row).select(COLS).maybeSingle();
       if (!error && data) {
         const device = data as unknown as DeviceRow;
         await this.event(null, device.id, 'register', null, { platform: device.platform });
+        if (sib) await this.event(null, device.id, 'reinstall_suspected', null, { of: sib.device_id });
         return { device, secret };
       }
       const msg = error?.message ?? '';
@@ -68,6 +86,7 @@ export class DeviceService {
     const { data } = await this.db.admin.from('device_registry').select(COLS).eq('device_id', id).maybeSingle();
     const d = data as unknown as DeviceRow | null;
     if (!d || !secretMatches(secret, d.secret_hash)) return null;
+    if (!d.fingerprint) await this.bindFingerprint(d, one(headers['x-device-fingerprint']));   // anciennes installations : l'empreinte est rattachée une seule fois
     if (now.getTime() - Date.parse(d.last_seen_at) > 60_000) {
       const last_ip_hash = this.ipHash(ip) ?? d.last_ip_hash;
       await this.db.admin.from('device_registry').update({ last_seen_at: now.toISOString(), last_ip_hash }).eq('id', d.id);
@@ -122,7 +141,6 @@ export class DeviceService {
     const { data } = await this.db.admin.from('device_registry').select(COLS).eq('activation_code', code).maybeSingle();
     const d = data as unknown as DeviceRow | null;
     if (d) {
-      if (this.codeExpired(d, now)) throw new ConflictException({ code: 'code_expired', message: "Code expiré : demandez au client d'ouvrir l'application pour obtenir un nouveau code" });
       return d;
     }
     const { data: old } = await this.db.admin.from('retired_activation_codes').select('reason').eq('code', code).maybeSingle();
@@ -137,10 +155,10 @@ export class DeviceService {
    * Renvoie null si le code n'est plus celui de l'appareil (déjà consommé par une autre requête).
    */
   async swapCode(d: DeviceRow, reason: 'used' | 'expired', activationId: string | null, now: Date): Promise<{ device: DeviceRow; oldCode: string } | null> {
-    const oldCode = d.activation_code, expiry = await this.codeExpiry(now);
+    const oldCode = d.activation_code;
     for (let attempt = 0; attempt < 6; attempt++) {
       const fresh = generateActivationCode();
-      const { data, error } = await this.db.admin.from('device_registry').update({ activation_code: fresh, code_expires_at: expiry }).eq('id', d.id).eq('activation_code', oldCode).select(COLS);
+      const { data, error } = await this.db.admin.from('device_registry').update({ activation_code: fresh, code_expires_at: null }).eq('id', d.id).eq('activation_code', oldCode).select(COLS);
       if (error) continue; // collision de code court : on retente
       const row = ((data ?? []) as unknown as DeviceRow[])[0];
       if (!row) return null;
@@ -154,12 +172,6 @@ export class DeviceService {
     await this.db.admin.from('device_registry').update({ activation_code: oldCode, code_expires_at: d.code_expires_at }).eq('id', d.id).eq('activation_code', swapped.activation_code);
     await this.db.admin.from('retired_activation_codes').delete().eq('code', oldCode);
   }
-  /** Code expiré sur un appareil non activé : un nouveau code est émis à la prochaine synchronisation. */
-  async refreshCodeIfExpired(d: DeviceRow, now = new Date()): Promise<DeviceRow> {
-    if (!this.codeExpired(d, now)) return d;
-    return (await this.swapCode(d, 'expired', null, now))?.device ?? (await this.byId(d.id)) ?? d;
-  }
-
   async setMac(actor: string, id: string, mac: string | null) {
     const norm = normalizeMac(mac);
     if (mac && !norm) throw new ConflictException({ code: 'bad_mac', message: "Adresse MAC invalide (format AA:BB:CC:DD:EE:FF ; les adresses factices des téléphones sont refusées)" });

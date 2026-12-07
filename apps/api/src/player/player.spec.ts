@@ -820,12 +820,11 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     return ctlDev.sync({ headers: { 'x-device-id': device.device_id, 'x-device-secret': secret }, ip: '1.2.3.4' } as never) as Promise<Record<string, unknown>>;
   };
 
-  it('E1. Le code est aléatoire, validité configurable, lié à un appareil, jamais partagé ; la recherche admin montre l’appareil sans consommer le code', async () => {
-    await devices.setCodeTtlHours(ADMIN, 2);
+  it('E1. Le code est aléatoire, sans expiration, lié à un appareil, jamais partagé ; la recherche admin montre l’appareil sans consommer le code', async () => {
     const a = await newDevice(), b = await newDevice();
     expect(a.device.activation_code).not.toBe(b.device.activation_code);
     expect(a.device.activation_code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    expect(Date.parse(a.device.code_expires_at!)).toBe(T0.getTime() + 2 * 3_600_000);          // validité configurable
+    expect(a.device.code_expires_at).toBeNull();                                                // jamais d'expiration
     const info = await external.codeInfo(a.device.activation_code.toLowerCase(), T0);
     expect(info).toMatchObject({ code: a.device.activation_code, deviceId: a.device.device_id, platform: 'android', status: 'new', alreadyActive: false, mac: null });
     expect(info.firstSeenAt).toBeTruthy();
@@ -869,7 +868,7 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     expect((await external.codeInfo(s.activationCode as string)).deviceId).toBe(device.device_id);        // le nouveau code fonctionne
   });
 
-  it('E4. Erreurs claires : introuvable, expiré (remplacé à la synchronisation), déjà actif, playlist invalide ; aucune ne consomme le code', async () => {
+  it('E4. Erreurs claires : introuvable, jamais expiré, déjà actif, playlist invalide ; aucune ne consomme le code', async () => {
     const { device, secret } = await newDevice();
     await expect(external.codeInfo('ZZZZ-ZZZZ')).rejects.toThrow(/introuvable/);
     await expect(external.activate(ADMIN, byCode('ZZZZ-ZZZZ') as never)).rejects.toThrow(/introuvable/);
@@ -878,18 +877,112 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await expect(external.activate(ADMIN, byCode(device.activation_code, { plan: 'custom' }) as never)).rejects.toThrow();     // échec APRÈS stockage : annulé
     expect((await devices.byId(device.id))!.activation_code).toBe(device.activation_code);                         // code intact
     expect(db.tables.external_playlists ?? []).toEqual([]); expect(db.tables.retired_activation_codes ?? []).toEqual([]);
-    // expiration
-    const late = new Date(T0.getTime() + 30 * 86_400_000);
-    await expect(external.codeInfo(device.activation_code, late)).rejects.toThrow(/expiré/);
-    await expect(external.activate(ADMIN, byCode(device.activation_code) as never, late)).rejects.toThrow(/expiré/);
-    const fresh = await devices.refreshCodeIfExpired((await devices.byId(device.id))!, late);
-    expect(fresh.activation_code).not.toBe(device.activation_code);
-    await expect(external.codeInfo(device.activation_code, late)).rejects.toThrow(/expiré/);                        // l'ancien reste « expiré »
-    expect((await external.codeInfo(fresh.activation_code, late)).deviceId).toBe(device.device_id);
+    // aucune expiration : même bien plus tard, le code reste celui de l'appareil et la synchronisation ne le change pas
+    const late = new Date(T0.getTime() + 400 * 86_400_000);
+    expect((await external.codeInfo(device.activation_code, late)).deviceId).toBe(device.device_id);
+    expect((await syncOf(device, secret)).activationCode).toBe(device.activation_code);
+    const fresh = (await devices.byId(device.id))!;
     // appareil déjà actif
     await external.activate(ADMIN, byCode(fresh.activation_code) as never, late);
     await expect(external.activate(ADMIN, { ...xt(), device: { deviceId: device.device_id }, plan: 'monthly' } as never, late)).rejects.toThrow(/déjà une activation/);
     expect((await syncOf(device, secret)).activationCode).toBeNull();
+  });
+
+  it('E4b. Identité permanente : resynchronisations et ré-enregistrement ne changent pas le code ; code consommé par un test puis expiré = aucun nouvel essai', async () => {
+    const { device, secret } = await newDevice();
+    for (let i = 0; i < 3; i++) expect((await syncOf(device, secret)).activationCode).toBe(device.activation_code);
+    await expect(devices.register({ deviceId: device.device_id }, null)).rejects.toMatchObject({ response: { code: 'device_exists' } });   // pas de second enregistrement ni de nouveau code
+    expect((await devices.byId(device.id))!.activation_code).toBe(device.activation_code);
+    await external.activate(ADMIN, byCode(device.activation_code, { plan: 'trial', days: 1 }) as never, T0);
+    const after = (await devices.byId(device.id))!;
+    expect(after.activation_code).not.toBe(device.activation_code);                                  // l'ancien code est consommé pour toujours
+    await expect(external.codeInfo(device.activation_code)).rejects.toThrow(/déjà utilisé/);
+    const later = new Date(T0.getTime() + 10 * 86_400_000);
+    expect((await activations.entitlementFor(after, later)).entitled).toBe(false);               // essai terminé
+    const t = await activations.trialStatus(after, '9.9.9.9', later);
+    expect(t.state).not.toBe('available');                                                         // le nouveau code ne donne pas un deuxième essai
+    expect(device.device_id).toBe(after.device_id);                                                 // même appareil
+  });
+
+  // ── Réinstallation, transferts et essais : l'historique suit le matériel (empreinte), pas le Device ID
+  describe('Empreinte matérielle et essais', () => {
+    const FP = 'win:3f2a9c1e-7b44-4d0e-9a51-0c6d2e8b7f10';
+    const setup = async () => {
+      const c = await xtream();
+      await activations.saveTrialSettings(ADMIN, { enabled: true, days: 1, connectionId: c.id, bouquetId: null, ipDailyCap: 1 });
+      return c;
+    };
+    const dev = async (fingerprint: string | null, platform = 'windows', ip = '8.8.8.8') => { n++; return (await devices.register({ deviceId: `device-fp-${String(n).padStart(4, '0')}`, platform, fingerprint }, ip, T0)).device; };
+
+    it('F1. Empreinte : seul un HMAC est stocké ; valeurs factices ou absentes ignorées', async () => {
+      const d = await dev(FP);
+      expect(d.fingerprint).toMatch(/^[0-9a-f]{64}$/); expect(d.fingerprint).not.toContain('3f2a9c1e');
+      for (const bad of [null, '', 'unknown', 'android:9774d56d682e549c', 'and:0000000000000000', 'x']) expect((await dev(bad)).fingerprint).toBeNull();
+    });
+
+    it('F2. Réinstallation (nouveau Device ID, même empreinte) : pas de second essai ; liaison visible par l’admin ; ancien appareil non repris', async () => {
+      await setup();
+      const first = await dev(FP);
+      expect((await activations.startTrial(first, '8.8.8.8', T0)).started).toBe(true);
+      const again = await dev(FP);
+      expect(again.id).not.toBe(first.id); expect(again.reinstall_of).toBe(first.id); expect(again.activation_code).not.toBe(first.activation_code);
+      const later = new Date(T0.getTime() + 5 * 86_400_000);                                         // l'essai de 1 jour est terminé
+      expect((await activations.trialStatus(again, '8.8.8.8', later)).state).toBe('used');
+      expect((await activations.startTrial(again, '8.8.8.8', later)).denied?.reason).toBe('already_had_trial');
+      expect((await external.codeInfo(again.activation_code, later)).reinstallOf).toMatchObject({ deviceId: first.device_id });
+    });
+
+    it('F3. Même après suppression de l’ancien appareil, le registre des essais garde la trace', async () => {
+      await setup();
+      const first = await dev(FP);
+      await activations.startTrial(first, '8.8.8.8', T0);
+      db.tables.device_registry = db.tables.device_registry!.filter((r) => r.id !== first.id);       // ancien appareil effacé
+      const again = await dev(FP);
+      expect((await activations.trialStatus(again, '8.8.8.8', T0)).state).toBe('used');
+    });
+
+    it('F4. Ancienne installation sans empreinte : elle est rattachée une seule fois, puis jamais remplacée', async () => {
+      await setup();
+      const legacy = await dev(null);
+      expect(legacy.fingerprint).toBeNull();
+      await devices.bindFingerprint(legacy, FP); expect(legacy.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      const kept = legacy.fingerprint;
+      await devices.bindFingerprint(legacy, 'win:another-machine-guid-123456');
+      expect(legacy.fingerprint).toBe(kept); expect((await devices.byId(legacy.id))!.fingerprint).toBe(kept);
+    });
+
+    it('F5. Transfert : l’abonnement change d’appareil, l’historique d’essai est conservé ; le nouvel appareil n’obtient pas de second essai', async () => {
+      const c = await setup();
+      const oldD = await dev('and:ffeeddccbbaa9988'), newD = await dev('and:1122334455667788', 'android', '9.9.9.9');
+      expect((await activations.startTrial(oldD, '8.8.8.8', T0)).started).toBe(true);
+      const act = (await activations.entitlementFor(oldD, T0)).activation!;
+      await activations.transfer(ADMIN, act.id, oldD.id, newD.id, T0);
+      expect((await activations.entitlementFor(newD, T0)).entitled).toBe(true);
+      expect((await activations.entitlementFor(oldD, T0)).entitled).toBe(false);
+      const later = new Date(T0.getTime() + 5 * 86_400_000);
+      expect((await activations.trialStatus(oldD, '8.8.8.8', later)).state).toBe('used');           // l'ancien appareil ne rejoue pas
+      expect((await activations.trialStatus(newD, '9.9.9.9', later)).state).toBe('used');           // le nouveau non plus
+      expect(c).toBeTruthy();
+    });
+
+    it('F6. Deux appareils différents derrière la même IP restent éligibles ; sans empreinte, le plafond d’IP s’applique encore', async () => {
+      await setup();
+      const a = await dev('win:aaaaaaaa-1111-2222-3333-444444444444'), b = await dev('win:bbbbbbbb-1111-2222-3333-444444444444');
+      expect((await activations.startTrial(a, '7.7.7.7', T0)).started).toBe(true);
+      expect((await activations.trialStatus(b, '7.7.7.7', T0)).state).toBe('available');
+      expect((await activations.startTrial(b, '7.7.7.7', T0)).started).toBe(true);
+      const x = await dev(null, 'android', '6.6.6.6'), y = await dev(null, 'android', '6.6.6.6');
+      expect((await activations.startTrial(x, '6.6.6.6', T0)).started).toBe(true);
+      expect((await activations.trialStatus(y, '6.6.6.6', T0)).state).toBe('ip_limit');
+    });
+
+    it('F7. Navigateur : pas d’essai automatique', async () => {
+      await setup();
+      const w = await dev(null, 'web', '5.5.5.5');
+      const t = await activations.trialStatus(w, '5.5.5.5', T0);
+      expect(t.state).not.toBe('available'); expect(t.reason).toBe('web_unsupported');
+      expect((await activations.startTrial(w, '5.5.5.5', T0)).started).toBe(false);
+    });
   });
 
   it('E5. Deux activations simultanées avec le même code : une seule réussit (opération atomique)', async () => {

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '@/lib/api';
 
 interface Info { code: string; codeExpiresAt: string | null; deviceUuid: string; deviceId: string; mac: string | null; platform: string | null; name: string | null; firstSeenAt: string; lastSeenAt: string; blocked: boolean; status: string; alreadyActive: boolean }
@@ -23,10 +23,8 @@ export default function CodePage() {
   const [endsAt, setEndsAt] = useState('');
   const [mac, setMac] = useState('');
   const [check, setCheck] = useState<string | null>(null);
-  const [ttl, setTtl] = useState<number | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
-  useEffect(() => { api<{ ttlHours: number }>('/admin/external/code-settings').then((r) => setTtl(r.ttlHours)).catch(() => undefined); }, []);
 
   const src = () => ({ kind, confirmSourceAuthorized: auth, ...(kind === 'xtream' ? x : m.content ? { content: m.content } : { url: m.url }) });
   const complete = kind === 'xtream' ? !!(x.server && x.username && x.password) : !!(m.url || m.content);
@@ -78,10 +76,6 @@ export default function CodePage() {
           </tbody></table>
         )}
         {info?.alreadyActive && <p className="error">Cet appareil est déjà activé : prolongez ou révoquez son activation depuis « Activation directe ».</p>}
-        {ttl !== null && (
-          <p className="muted small">Validité d&apos;un code : <input type="number" min={1} max={8760} style={{ width: 80 }} value={ttl} onChange={(e) => setTtl(Number(e.target.value))} /> heures{' '}
-            <button type="button" onClick={async () => { try { await api('/admin/external/code-settings', { method: 'PUT', body: { ttlHours: ttl } }); setMsg({ ok: true, text: 'Validité enregistrée (codes émis à partir de maintenant).' }); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } }}>Enregistrer</button></p>
-        )}
       </div>
 
       {info && !info.alreadyActive && !info.blocked && (

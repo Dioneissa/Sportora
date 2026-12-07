@@ -29,10 +29,6 @@ export class ExternalAdminController {
   /** Recherche d'un code d'activation (sans le consommer). Codes introuvable / expiré / déjà utilisé : erreurs distinctes. */
   @MinRole('admin') @Get('code/:code')
   code(@Param('code') code: string) { return this.external.codeInfo(code); }
-  @MinRole('admin') @Get('code-settings')
-  async codeSettings() { return { ttlHours: await this.devices.codeTtlHours() }; }
-  @MinRole('admin') @Put('code-settings')
-  async setCodeSettings(@Body() raw: unknown, @Req() r: R) { const b = this.parse(z.object({ ttlHours: z.number().int().min(1).max(8760) }), raw); await this.devices.setCodeTtlHours(r.user.id, b.ttlHours); return { ttlHours: b.ttlHours }; }
 
   @MinRole('admin') @Post('validate')
   validate(@Body() raw: unknown) { return this.external.validate(this.parse(source.omit({ confirmSourceAuthorized: true }).extend({ confirmSourceAuthorized: z.boolean().optional() }), raw) as never); }

@@ -11,7 +11,7 @@ import { PurchaseService } from './purchase.service.js';
 import { paymentsMode } from '../config/flags.js';
 
 type R = { headers: Record<string, string | string[] | undefined>; ip?: string };
-const registerBody = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/), name: z.string().trim().max(80).optional(), platform: z.string().trim().max(40).optional(), mac: z.string().max(40).optional() });
+const registerBody = z.object({ deviceId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/), name: z.string().trim().max(80).optional(), platform: z.string().trim().max(40).optional(), mac: z.string().max(40).optional(), fingerprint: z.string().max(200).optional() });
 
 /** Identité et synchronisation de l'appareil. L'appareil s'authentifie avec X-Device-Id + X-Device-Secret : pas de compte client nécessaire. */
 @Controller('device')
@@ -70,13 +70,13 @@ export class DeviceController {
     const e = await this.activations.entitlementFor(d0, now);
     // Le code d'activation n'est montré qu'à un appareil sans activation en cours ; un code expiré est remplacé.
     const live = !!e.activation && ['subscription_active', 'suspended', 'scheduled'].includes(e.status);   // pendant un essai, le code reste affiché pour le revendeur
-    const d = live ? d0 : await this.devices.refreshCodeIfExpired(d0, now);
+    const d = d0;
     const offer = await this.activations.trialStatus(d, null, now);
     const left = e.endsAt ? Math.max(0, Math.round((Date.parse(e.endsAt) - now.getTime()) / 1000)) : null;
     const conn = e.connectionId ? await this.connections.getAny(e.connectionId) : null;
     return {
       status: e.status, entitled: e.entitled, kind: e.kind, startsAt: e.startsAt, endsAt: e.endsAt, secondsLeft: e.entitled ? left : null,
-      message: e.message, serverTime: now.toISOString(), activationCode: live ? null : d.activation_code, activationCodeExpiresAt: live ? null : d.code_expires_at, deviceName: d.name,
+      message: e.message, serverTime: now.toISOString(), activationCode: live ? null : d.activation_code, deviceName: d.name,
       // Aucune information sur la connexion hors type et nom d'affichage : jamais d'adresse ni d'identifiant.
       connection: conn ? { kind: conn.kind, name: conn.name } : null,
       trial: { offered: offer.state === 'available', days: offer.days, state: offer.state, message: offer.message },
