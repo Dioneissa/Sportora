@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'widgets/desktop_player_stub.dart' if (dart.library.io) 'widgets/desktop_player.dart' show initDesktopPlayer;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'config.dart';
 import 'device_id.dart';
@@ -9,6 +10,7 @@ import 'theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  initDesktopPlayer();
   if (Config.authEnabled) {
     await Supabase.initialize(url: Config.supabaseUrl, publishableKey: Config.supabaseAnonKey);
   }

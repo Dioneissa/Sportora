@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:chewie/chewie.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -7,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../models/tv.dart';
 import '../services/failover.dart';
 import '../theme.dart';
+import 'desktop_player_stub.dart' if (dart.library.io) 'desktop_player.dart';
 
 typedef SourceLoader = Future<List<PlayableSource>> Function();
 typedef PlaybackErrorReporter = void Function(String code, String message, String? sourceId);
@@ -25,6 +27,7 @@ class LivePlayer extends StatefulWidget {
   const LivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.maxRetries = 2});
   @override
   State<LivePlayer> createState() => _LivePlayerState();
+  static bool get _desktop => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 }
 
 class _LivePlayerState extends State<LivePlayer> {
@@ -184,6 +187,7 @@ class _LivePlayerState extends State<LivePlayer> {
 
   @override
   Widget build(BuildContext context) {
+    if (LivePlayer._desktop) return DesktopLivePlayer(load: widget.load, onError: widget.onError, errorBuilder: widget.errorBuilder, isLive: widget.isLive, autoPlay: widget.autoPlay);
     if (_loadError != null) {
       final b = widget.errorBuilder;
       return b != null ? b(context, _loadError!, _boot) : _message('$_loadError', _boot);
