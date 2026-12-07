@@ -85,3 +85,43 @@ Xtream valide ; M3U distant ; M3U importé ; liste de 50 000+ entrées ; HLS ; D
 - `direct` : zéro bande passante vidéo côté SPORTORA.
 - `relay` : toute la vidéo transite par l'API (≈ 3–6 Mbit/s par spectateur en SD/HD) ; l'offre gratuite de Render n'est pas adaptée à plus de quelques spectateurs simultanés.
 - Mémoire : catalogue complet par connexion en RAM (voir 16) ; prévoir une instance ≥ 512 Mo pour de grosses listes.
+
+## 6. Avancement (mis à jour 2026-12-07)
+
+| Étape | État | Preuve |
+|---|---|---|
+| 1. Films/séries lisibles (`progressive`) | Fait, commité | Tests Flutter ; **lecture réelle non vérifiée** (ligne de test refusée en 456) |
+| 2. Diagnostic des échecs | Fait, commité | Tests API et Flutter ; en lecture directe la cause n'est pas communiquée par le lecteur |
+| 3. Profil de source (User-Agent, Referer, en-têtes, simultanéité, `#EXTVLCOPT`) | Fait, commité | Tests API (faux fournisseurs) ; **jamais testé contre un vrai fournisseur** |
+| 4. M3U durci, guide XMLTV, grosses listes | Fait (voir ci-dessous) | Tests sur fichiers de test écrits pour l'occasion ; **aucune vraie playlist** |
+| 5. Lecteur unifié (pistes, EPG, zapping) | Codé (voir ci-dessous) | Tests Flutter du zapping et du guide avec un faux lecteur ; **jamais lancé sur écran** (Windows, Android, Android TV, iOS) |
+| 6. Tests réels multiplateformes, documentation | À faire | Exige compte de test, appareils Android/Android TV, Mac |
+
+### Étape 4 — ce qui a changé
+- Parseur M3U : attributs entre guillemets, apostrophes ou sans guillemets ; virgule du titre repérée hors guillemets ; `tvg-chno` ;
+  plusieurs adresses XMLTV dans `url-tvg` ; lecture ligne à ligne (pas de copie du fichier en tableau) ; BOM et fins de ligne Windows.
+- XMLTV (`player/xmltv.ts`) : lecture `.xml` et `.xml.gz` (signature, borne anti « bombe »), entités et CDATA, fuseaux ;
+  seuls les programmes de la fenêtre [maintenant − 2 h ; + 36 h] sont conservés, au plus 60 par chaîne ; cache 30 min.
+  Une chaîne M3U obtient son programme par `tvg-id` ; sans `tvg-id` ou sans guide : « non disponible » (jamais inventé).
+- Catalogue : un seul chargement quand plusieurs demandes arrivent ensemble sur une grosse playlist (M3U, Xtream, guide).
+- Mesures (machine de développement, données générées) : 120 000 chaînes lues en ≈ 1,6 s ; 150 000 programmes réduits en ≈ 1,8 s.
+
+### Limites connues de l'étape 4
+- Le catalogue reste entièrement en mémoire par connexion (pas de pagination côté fournisseur) : prévoir ≥ 512 Mo pour de très grosses listes.
+- Pas de guide XMLTV pour Xtream (le `get_short_epg` du panel est utilisé) ; la classification film/série d'un M3U reste fondée sur l'URL.
+- Le guide est téléchargé en entier une fois par 30 min et par connexion (jusqu'à 60 Mo reçus) ; le relais n'a pas de reprise partielle.
+
+### Étape 5 — ce qui a changé
+- Zapping : l'écran de lecture reçoit les chaînes déjà chargées de la liste ; boutons précédente / suivante (désactivés aux extrémités),
+  touches Page↑/Page↓ et Chaîne +/− avec le lecteur natif (sur le web : Chaîne +/− seulement, Page↑/Page↓ y changent de source).
+  Un lecteur neuf par chaîne : l'ancien est libéré avant l'ouverture du suivant.
+- Lecteur natif (`media_kit`) : menus piste audio (si plusieurs) et sous-titres (si le flux en propose), pastille de définition (`1080p`) quand connue,
+  OK/espace = pause, ↑/↓ = volume, libération de la connexion du direct quand l'application passe en arrière-plan (reprise au retour ; un film est mis en pause).
+- Programme : « En cours » seulement si début et fin sont connus.
+
+### Limites connues de l'étape 5
+- Pas de choix manuel de la qualité (le moteur choisit la variante HLS) ; seule la définition reçue est affichée.
+- Les menus audio / sous-titres sont posés sur la vidéo : ils disparaissent en plein écran.
+- Le zapping ne parcourt que les chaînes déjà chargées (première page de 60, puis celles chargées par défilement).
+- Les raccourcis clavier du lecteur et ceux de `media_kit` peuvent se superposer : non vérifié à l'écran.
+- Non lancé sur un appareil : seuls des tests avec un faux lecteur (le moteur natif n'existe pas dans un test Flutter) et l'analyse statique ont été exécutés.

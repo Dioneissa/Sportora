@@ -3,7 +3,7 @@
  * (contrôle d'adresses internes, redirections suivies à la main, délai), en test un faux serveur. Les identifiants ne sont
  * jamais mis dans un message d'erreur.
  */
-export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
+export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string>; arrayBuffer?(): Promise<ArrayBuffer> }>;
 export type XType = 'live' | 'movie' | 'series';
 
 export interface XCategory { id: string; name: string }

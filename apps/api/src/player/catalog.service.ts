@@ -4,26 +4,40 @@ import type { SourceProfile } from '../iptv/source-profile.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { parseM3u, type M3uEntry } from './m3u.js';
+import { parseXmltv, upcoming, xmltvText, type XmltvGuide } from './xmltv.js';
 import type { XEpg, XEpisode, XType } from './xtream.js';
 
 export interface CatalogCategory { id: string; name: string; count: number }
 export interface CatalogItem { id: string; name: string; logo: string | null; categoryId: string | null; rating: string | null; ext: string | null; epgId: string | null }
 type Bouquet = { live: string[]; movie: string[]; series: string[] } | null;
 interface Loaded { at: number; categories: { id: string; name: string }[]; items: CatalogItem[] }
-interface M3uLoaded { at: number; entries: M3uEntry[]; epgUrl: string | null }
+interface M3uLoaded { at: number; entries: M3uEntry[]; epgUrl: string | null; epgUrls: string[] }
+interface GuideLoaded { at: number; guide: XmltvGuide }
 
 const TTL_MS = 10 * 60_000;
+const GUIDE_TTL_MS = 30 * 60_000;
 const MAX_CACHE = 12;
+const MAX_GUIDE_BYTES = 60_000_000; // fichier XMLTV reçu (avant décompression) : au-delà, « non disponible »
 
 /** Catalogue d'une connexion : lu à la demande chez le fournisseur et gardé quelques minutes en mémoire (rien n'est recopié en base). */
 @Injectable()
 export class CatalogService {
   private readonly xcache = new Map<string, Loaded>();
   private readonly mcache = new Map<string, M3uLoaded>();
+  private readonly gcache = new Map<string, GuideLoaded>();
+  /** Chargements en cours : deux demandes simultanées sur une grosse playlist ne la téléchargent ni ne l'analysent deux fois. */
+  private readonly inflight = new Map<string, Promise<unknown>>();
   constructor(private readonly db: SupabaseService, private readonly connections: ConnectionsService) {}
 
   clear(connectionId?: string) {
-    for (const m of [this.xcache, this.mcache]) for (const k of [...m.keys()]) if (!connectionId || k.startsWith(connectionId)) m.delete(k);
+    for (const m of [this.xcache, this.mcache, this.gcache] as Map<string, unknown>[]) for (const k of [...m.keys()]) if (!connectionId || k.startsWith(connectionId)) m.delete(k);
+  }
+  private once<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const running = this.inflight.get(key) as Promise<T> | undefined;
+    if (running) return running;
+    const p = load().finally(() => this.inflight.delete(key));
+    this.inflight.set(key, p);
+    return p;
   }
   private evict<T>(m: Map<string, T & { at: number }>) {
     if (m.size < MAX_CACHE) return;
@@ -43,14 +57,42 @@ export class CatalogService {
   private async m3u(connectionId: string, now = Date.now()): Promise<M3uLoaded> {
     const hit = this.mcache.get(connectionId);
     if (hit && now - hit.at < TTL_MS) return hit;
-    const c = await this.connections.secrets(connectionId);
-    if (!c || c.secrets.kind !== 'm3u') throw new Error('connexion M3U introuvable');
-    const text = 'content' in c.secrets ? c.secrets.content : await this.fetchText(c.secrets.url, c.secrets.profile, connectionId);
-    const key = Buffer.from(`${connectionId}:m3u-id`);
-    const r = parseM3u(text, (u) => createHmac('sha256', key).update(u).digest('base64url').slice(0, 16));
-    const loaded = { at: now, entries: r.entries, epgUrl: r.epgUrl };
-    this.evict(this.mcache); this.mcache.set(connectionId, loaded);
-    return loaded;
+    return this.once(`m3u:${connectionId}`, async () => {
+      const c = await this.connections.secrets(connectionId);
+      if (!c || c.secrets.kind !== 'm3u') throw new Error('connexion M3U introuvable');
+      const text = 'content' in c.secrets ? c.secrets.content : await this.fetchText(c.secrets.url, c.secrets.profile, connectionId);
+      const key = Buffer.from(`${connectionId}:m3u-id`);
+      const r = parseM3u(text, (u) => createHmac('sha256', key).update(u).digest('base64url').slice(0, 16));
+      const loaded = { at: now, entries: r.entries, epgUrl: r.epgUrl, epgUrls: r.epgUrls };
+      this.evict(this.mcache); this.mcache.set(connectionId, loaded);
+      return loaded;
+    });
+  }
+
+  /** Guide XMLTV annoncé par la playlist M3U : lu une fois (cache 30 min), réduit à la fenêtre utile. Null si absent, trop gros ou illisible. */
+  private async guide(connectionId: string): Promise<XmltvGuide | null> {
+    const hit = this.gcache.get(connectionId);
+    if (hit && Date.now() - hit.at < GUIDE_TTL_MS) return hit.guide;
+    return this.once(`guide:${connectionId}`, async () => {
+      const c = await this.connections.secrets(connectionId);
+      const urls = (await this.m3u(connectionId)).epgUrls;
+      if (!c || urls.length === 0) return null;
+      const fetch = this.connections.fetcherFor(c.secrets.profile, connectionId);
+      const merged: XmltvGuide = new Map();
+      for (const url of urls.slice(0, 3)) {   // quelques guides au plus : une playlist ne nous fait pas parcourir une liste d'adresses sans fin
+        try {
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          const buf = res.arrayBuffer ? Buffer.from(await res.arrayBuffer()) : Buffer.from(await res.text(), 'utf8');
+          if (buf.length > MAX_GUIDE_BYTES) continue;
+          for (const [ch, list] of parseXmltv(xmltvText(buf))) merged.set(ch, [...(merged.get(ch) ?? []), ...list]);
+        } catch { /* ce guide est illisible : on essaie le suivant, jamais d'erreur côté lecture */ }
+      }
+      for (const l of merged.values()) l.sort((a, b) => a.start.localeCompare(b.start));
+      const guide = merged.size > 0 ? merged : null;
+      if (guide) this.gcache.set(connectionId, { at: Date.now(), guide });
+      return guide;
+    });
   }
   private async fetchText(url: string, profile?: SourceProfile | null, key?: string): Promise<string> {
     const res = await this.connections.fetcherFor(profile, key)(url);
@@ -64,21 +106,23 @@ export class CatalogService {
     const key = `${connectionId}:${type}`;
     const hit = this.xcache.get(key);
     if (hit && now - hit.at < TTL_MS) return hit;
-    const c = await this.connections.secrets(connectionId);
-    if (!c) throw new Error('connexion introuvable');
-    let loaded: Loaded;
-    if (c.secrets.kind === 'xtream') {
-      const x = this.connections.xtream(c.secrets, connectionId);
-      const [categories, items] = await Promise.all([x.categories(type), x.items(type)]);
-      loaded = { at: now, categories, items };
-    } else {
-      const m = await this.m3u(connectionId, now);
-      const entries = m.entries.filter((e) => e.type === type);
-      const groups = [...new Set(entries.map((e) => e.group))];
-      loaded = { at: now, categories: groups.map((g) => ({ id: g, name: g })), items: entries.map((e) => ({ id: e.id, name: e.name, logo: e.logo, categoryId: e.group, rating: null, ext: e.ext, epgId: e.tvgId })) };
-    }
-    this.evict(this.xcache); this.xcache.set(key, loaded);
-    return loaded;
+    return this.once(`x:${key}`, async () => {
+      const c = await this.connections.secrets(connectionId);
+      if (!c) throw new Error('connexion introuvable');
+      let loaded: Loaded;
+      if (c.secrets.kind === 'xtream') {
+        const x = this.connections.xtream(c.secrets, connectionId);
+        const [categories, items] = await Promise.all([x.categories(type), x.items(type)]);
+        loaded = { at: now, categories, items };
+      } else {
+        const m = await this.m3u(connectionId, now);
+        const entries = m.entries.filter((e) => e.type === type);
+        const groups = [...new Set(entries.map((e) => e.group))];
+        loaded = { at: now, categories: groups.map((g) => ({ id: g, name: g })), items: entries.map((e) => ({ id: e.id, name: e.name, logo: e.logo, categoryId: e.group, rating: null, ext: e.ext, epgId: e.tvgId })) };
+      }
+      this.evict(this.xcache); this.xcache.set(key, loaded);
+      return loaded;
+    });
   }
 
   private allowedSet(b: Bouquet, type: XType, cats: { id: string; name: string }[]): Set<string> | null {
@@ -134,9 +178,17 @@ export class CatalogService {
     return null;
   }
 
-  /** Programme TV : Xtream seulement (get_short_epg). Pour un M3U, l'EPG XMLTV n'est pas lu : « non disponible ». */
+  /** Programme TV : Xtream (get_short_epg) ou, pour un M3U, le guide XMLTV annoncé par la playlist (via l'identifiant tvg-id de la chaîne). Sinon « non disponible ». */
   async epg(connectionId: string, streamId: string): Promise<{ available: boolean; programs: XEpg[] }> {
     const c = await this.connections.secrets(connectionId);
+    if (c?.secrets.kind === 'm3u') {
+      try {
+        const e = await this.m3uEntry(connectionId, streamId);
+        const g = e?.tvgId ? await this.guide(connectionId) : null;
+        const programs = e?.tvgId && g ? upcoming(g, e.tvgId) : [];
+        return { available: programs.length > 0, programs };
+      } catch { return { available: false, programs: [] }; }
+    }
     if (!c || c.secrets.kind !== 'xtream') return { available: false, programs: [] };
     try { const programs = await this.connections.xtream(c.secrets, connectionId).epg(streamId); return { available: programs.length > 0, programs }; } catch { return { available: false, programs: [] }; }
   }

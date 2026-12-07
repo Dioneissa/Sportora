@@ -34,7 +34,7 @@ export class ConnectionsService {
   constructor(private readonly db: SupabaseService, private readonly relay: IptvRelayService) {
     this.fetcher = async (url) => {
       const { res } = await this.relay.fetchUpstream(url);
-      return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text() };
+      return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text(), arrayBuffer: () => res.arrayBuffer() };
     };
   }
 
@@ -150,7 +150,7 @@ export class ConnectionsService {
     if (!profile) return this.fetcher;
     return async (url) => {
       const { res } = await this.relay.fetchUpstream(url, undefined, { profile, key });
-      return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text() };
+      return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text(), arrayBuffer: () => res.arrayBuffer() };
     };
   }
 

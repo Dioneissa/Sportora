@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
 import type { Response } from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -31,6 +32,7 @@ const b64 = (s: string) => Buffer.from(s).toString('base64');
 // ───────── Faux fournisseur local : Xtream Codes + M3U + flux (HLS, film avec Range)
 let provider: Server; let port = 0;
 const hits: string[] = [];
+let m3uHits = 0;
 // Faux panel revendeur (API développeur) : enregistre les créations de ligne ; mode ok | refuse | down
 const panelCalls: URLSearchParams[] = []; let panelMode: 'ok' | 'refuse' | 'down' = 'ok';
 const MOVIE = Buffer.from('0123456789'.repeat(100)); // 1000 octets
@@ -80,6 +82,18 @@ beforeAll(async () => {
     if (u.pathname === '/m3u/list.m3u') {
       res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
       return void res.end(`#EXTM3U url-tvg="http://x/epg.xml"\n#EXTINF:-1 tvg-id="s1" tvg-logo="http://x/l.png" group-title="Sport",Sport M3U\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/101.m3u8\n#EXTINF:-1 group-title="Cinéma",Film M3U\nhttp://127.0.0.1:${port}/movie/${XUSER}/${XPASS}/201.mkv\n#EXTINF:-1 group-title="Cinéma",Rtmp ignoré\nrtmp://x/y\n`);
+    }
+    if (u.pathname === '/m3u/epg.m3u') {   // playlist avec guide XMLTV (compressé) annoncé ; une chaîne sans tvg-id, une avec un guide inconnu
+      m3uHits++;
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      return void res.end(`#EXTM3U url-tvg="http://127.0.0.1:${port}/xmltv/guide.xml.gz"\n#EXTINF:-1 tvg-id="TF1.fr" group-title="TV",TF1 M3U\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/301.m3u8\n#EXTINF:-1 group-title="TV",Sans identifiant\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/302.m3u8\n#EXTINF:-1 tvg-id="Inconnue.fr" group-title="TV",Hors guide\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/303.m3u8\n`);
+    }
+    if (u.pathname === '/m3u/badguide.m3u') { res.writeHead(200, { 'content-type': 'audio/x-mpegurl' }); return void res.end(`#EXTM3U url-tvg="http://127.0.0.1:${port}/xmltv/absent.xml"\n#EXTINF:-1 tvg-id="TF1.fr",TF1\nhttp://127.0.0.1:${port}/live/${XUSER}/${XPASS}/301.m3u8\n`); }
+    if (u.pathname === '/xmltv/guide.xml.gz') {
+      const f = (ms: number) => new Date(Date.now() + ms).toISOString().replace(/[-:T]/g, '').slice(0, 14) + ' +0000';
+      const p = (a: number, b: number, t: string) => `<programme start="${f(a)}" stop="${f(b)}" channel="TF1.fr"><title>${t}</title><desc>Description de ${t}</desc></programme>`;
+      res.writeHead(200, { 'content-type': 'application/gzip' });
+      return void res.end(gzipSync(Buffer.from(`<?xml version="1.0"?><tv>${p(-5_400_000, -1_800_000, 'Déjà fini')}${p(-1_800_000, 1_800_000, 'En cours')}${p(1_800_000, 5_400_000, 'Ensuite')}</tv>`, 'utf8')));
     }
     if (u.pathname.endsWith('.ts')) { res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': '5' }); return void res.end('VIDEO'); }
     res.writeHead(404).end();
@@ -322,6 +336,25 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     const v = relay.verify(tokenOf(via.playUrl)); expect(v.ok).toBe(true);
     const c = await relay.contextFor((v as { ok: true; claims: never }).claims);
     expect(c?.profile).toEqual(profile); expect(c?.key).toBe(relayed.id);
+  });
+
+  it('5a-ter. M3U : guide XMLTV compressé lu via tvg-id (en cours + suivant) ; sans tvg-id ou guide absent = « non disponible » ; chargements simultanés = un seul téléchargement', async () => {
+    const c = await connections.create(ADMIN, { name: 'M3U avec guide', kind: 'm3u', url: `${server()}/m3u/epg.m3u`, confirmSourceAuthorized: true } as never);
+    m3uHits = 0;
+    const [a, b, d] = await Promise.all([catalog.items(c.id, 'live', null, {}), catalog.items(c.id, 'live', null, {}), catalog.categories(c.id, 'live', null)]);
+    expect(m3uHits).toBe(1);                                  // trois demandes simultanées, une seule lecture de la playlist
+    expect(a.total).toBe(3); expect(b.total).toBe(3); expect(d.map((x) => x.name)).toEqual(['TV']);
+    const id = (name: string) => a.items.find((i) => i.name === name)!.id;
+    const g = await catalog.epg(c.id, id('TF1 M3U'));
+    expect(g.available).toBe(true);
+    expect(g.programs.map((p) => p.title)).toEqual(['En cours', 'Ensuite']);                  // « Déjà fini » est écarté
+    expect(g.programs[0]).toMatchObject({ description: 'Description de En cours' });
+    expect(await catalog.epg(c.id, id('Sans identifiant'))).toEqual({ available: false, programs: [] });   // jamais inventé
+    expect(await catalog.epg(c.id, id('Hors guide'))).toEqual({ available: false, programs: [] });
+    expect(await catalog.epg(c.id, 'inexistant')).toEqual({ available: false, programs: [] });
+    const bad = await connections.create(ADMIN, { name: 'Guide absent', kind: 'm3u', url: `${server()}/m3u/badguide.m3u`, confirmSourceAuthorized: true } as never);
+    const t = (await catalog.items(bad.id, 'live', null, {})).items[0]!.id;
+    expect(await catalog.epg(bad.id, t)).toEqual({ available: false, programs: [] });                         // guide introuvable : pas d'erreur
   });
 
   it('5b. Lecture : URL SPORTORA à jeton (jamais le fournisseur) ; HLS mixte direct/relais ; film en lecture par morceaux', async () => {
