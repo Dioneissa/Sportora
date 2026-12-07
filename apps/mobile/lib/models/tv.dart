@@ -118,7 +118,9 @@ class PlayableSource {
   final String id, protocol, url;
   final String? drm, label;
   final int priority;
-  const PlayableSource({required this.id, required this.protocol, required this.url, this.drm, this.label, this.priority = 100});
+  /// En-têtes de lecture directe exigés par le fournisseur (User-Agent, Referer) ; vide pour une URL Sportora.
+  final Map<String, String> headers;
+  const PlayableSource({required this.id, required this.protocol, required this.url, this.drm, this.label, this.priority = 100, this.headers = const {}});
   factory PlayableSource.fromJson(Map<String, dynamic> j) => PlayableSource(
         id: j['id'] as String, protocol: (j['protocol'] ?? 'hls') as String, url: j['url'] as String,
         drm: j['drm'] as String?, label: j['label'] as String?, priority: (j['priority'] ?? 100) as int);

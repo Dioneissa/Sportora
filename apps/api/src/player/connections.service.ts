@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableE
 import { randomUUID } from 'node:crypto';
 import { IptvRelayService } from '../iptv/iptv-relay.service.js';
 import { redact } from '../iptv/redact.js';
+import { sanitizeProfile, type SourceProfile } from '../iptv/source-profile.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { parseM3u } from './m3u.js';
 import { normalizeServer, XtreamClient, XtreamError, type Fetcher } from './xtream.js';
@@ -12,10 +13,12 @@ export interface ConnectionRow {
   is_active: boolean; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; created_at: string;
 }
 /** Secrets déchiffrés : ne quittent jamais ce module (jamais renvoyés par une API, jamais dans un journal). */
-export type ConnectionSecrets = { kind: 'xtream'; server: string; username: string; password: string } | { kind: 'm3u'; url: string } | { kind: 'm3u'; content: string };
+export type ConnectionSecrets = (
+  { kind: 'xtream'; server: string; username: string; password: string } | { kind: 'm3u'; url: string } | { kind: 'm3u'; content: string }
+) & { profile?: SourceProfile };
 
 export interface ConnectionInput {
-  name: string; kind: ConnectionKind; server?: string; username?: string; password?: string; url?: string; content?: string;
+  name: string; kind: ConnectionKind; server?: string; username?: string; password?: string; url?: string; content?: string; profile?: unknown;
   delivery?: 'auto' | 'relay' | 'direct'; allowedCountries?: string[]; blockedCountries?: string[]; confirmSourceAuthorized: boolean;
 }
 export interface ExternalRow { id: string; label: string | null; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay' | 'direct'; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; wiped_at: string | null; secret_enc?: string; created_at: string }
@@ -44,7 +47,13 @@ export class ConnectionsService {
   }
 
   /** Construit et valide des secrets sans rien stocker (adresse contrôlée, format vérifié). */
-  buildSecrets(i: Pick<ConnectionInput, 'kind' | 'server' | 'username' | 'password' | 'url' | 'content'>): { secrets: ConnectionSecrets; host: string | null } {
+  buildSecrets(i: Pick<ConnectionInput, 'kind' | 'server' | 'username' | 'password' | 'url' | 'content' | 'profile'>): { secrets: ConnectionSecrets; host: string | null } {
+    let profile: SourceProfile | null;
+    try { profile = sanitizeProfile(i.profile); } catch (e) { throw new BadRequestException(`Profil de source : ${(e as Error).message}`); }
+    const r = this.buildBase(i);
+    return profile ? { ...r, secrets: { ...r.secrets, profile } } : r;
+  }
+  private buildBase(i: Pick<ConnectionInput, 'kind' | 'server' | 'username' | 'password' | 'url' | 'content'>): { secrets: ConnectionSecrets; host: string | null } {
     if (i.kind === 'xtream') {
       if (!i.server || !i.username || !i.password) throw new BadRequestException("Serveur, nom d'utilisateur et mot de passe sont requis");
       try { const server = normalizeServer(i.server); return { secrets: { kind: 'xtream', server, username: i.username, password: i.password }, host: new URL(server).host }; }
@@ -70,7 +79,7 @@ export class ConnectionsService {
       let text: string;
       if ('content' in secrets) text = secrets.content;
       else {
-        const res = await this.fetcher(secrets.url);
+        const res = await this.fetcherFor(secrets.profile)(secrets.url);
         if (!res.ok) return { ok: false, message: `Le fournisseur a répondu HTTP ${res.status} (adresse bloquée, identifiants refusés ou ligne expirée ?)` };
         text = await res.text();
         if (!/^\s*#EXTM3U/i.test(text)) return { ok: false, message: `Le fournisseur n'a pas renvoyé une playlist M3U (réponse de ${text.length} caractères)` };
@@ -88,20 +97,7 @@ export class ConnectionsService {
     if (i.confirmSourceAuthorized !== true) throw new BadRequestException("Confirmez que cette connexion est une source autorisée");
     const box = this.box();
     const id = randomUUID();
-    let secrets: ConnectionSecrets; let host: string | null = null;
-    if (i.kind === 'xtream') {
-      if (!i.server || !i.username || !i.password) throw new BadRequestException("Serveur, nom d'utilisateur et mot de passe sont requis");
-      try { const server = normalizeServer(i.server); host = new URL(server).host; secrets = { kind: 'xtream', server, username: i.username, password: i.password }; }
-      catch (e) { throw new BadRequestException((e as Error).message); }
-    } else if (i.content) {
-      if (i.content.length > MAX_M3U_FILE) throw new BadRequestException('Fichier M3U trop volumineux');
-      if (!/^\s*#EXTM3U/i.test(i.content)) throw new BadRequestException("Ce fichier n'est pas une playlist M3U");
-      secrets = { kind: 'm3u', content: i.content };
-    } else {
-      if (!i.url || !/^https?:\/\//i.test(i.url)) throw new BadRequestException("L'URL de la playlist doit commencer par http:// ou https://");
-      try { host = new URL(i.url).host; } catch { throw new BadRequestException('URL invalide'); }
-      secrets = { kind: 'm3u', url: i.url };
-    }
+    const { secrets, host } = this.buildSecrets(i); // mêmes contrôles que « tester sans enregistrer » ; le profil de source est chiffré avec les identifiants
     const row = {
       id, name: i.name.trim().slice(0, 80), kind: i.kind, secret_enc: box.encrypt(JSON.stringify(secrets), id), host_hint: host, delivery: i.delivery ?? 'auto',
       allowed_countries: (i.allowedCountries ?? []).map((c) => c.toUpperCase()), blocked_countries: (i.blockedCountries ?? []).map((c) => c.toUpperCase()),
@@ -149,9 +145,18 @@ export class ConnectionsService {
     catch { throw new ServiceUnavailableException('Connexion illisible (clé de chiffrement modifiée ?)'); }
   }
 
-  xtream(s: ConnectionSecrets): XtreamClient {
+  /** Récupération réseau d'une connexion : celle par défaut, ou avec son profil de source (User-Agent, Referer, en-têtes, limite de simultanéité). */
+  fetcherFor(profile?: SourceProfile | null, key = ''): Fetcher {
+    if (!profile) return this.fetcher;
+    return async (url) => {
+      const { res } = await this.relay.fetchUpstream(url, undefined, { profile, key });
+      return { ok: res.ok, status: res.status, json: () => res.json(), text: () => res.text() };
+    };
+  }
+
+  xtream(s: ConnectionSecrets, key = ''): XtreamClient {
     if (s.kind !== 'xtream') throw new BadRequestException("Cette connexion n'est pas de type Xtream Codes");
-    return new XtreamClient(s.server, s.username, s.password, this.fetcher);
+    return new XtreamClient(s.server, s.username, s.password, this.fetcherFor(s.profile, key));
   }
 
   async update(actor: string, id: string, p: { name?: string; isActive?: boolean; delivery?: 'auto' | 'relay' | 'direct'; allowedCountries?: string[]; blockedCountries?: string[] }) {
@@ -175,12 +180,12 @@ export class ConnectionsService {
     let out: { ok: boolean; message: string; details?: Record<string, unknown> };
     try {
       if (c.secrets.kind === 'xtream') {
-        const x = this.xtream(c.secrets);
+        const x = this.xtream(c.secrets, id);
         const info = await x.info();
         const cats = await x.categories('live').catch(() => []);
         out = { ok: info.active, message: info.active ? 'Connexion Xtream Codes valide' : `Compte ${info.status}`, details: { status: info.status, expiresAt: info.expiresAt, maxConnections: info.maxConnections, activeConnections: info.activeConnections, liveCategories: cats.length } };
       } else {
-        const text = 'content' in c.secrets ? c.secrets.content : await (await this.fetcher(c.secrets.url)).text();
+        const text = 'content' in c.secrets ? c.secrets.content : await (await this.fetcherFor(c.secrets.profile, id)(c.secrets.url)).text();
         const r = parseM3u(text, (u) => u.slice(-8));
         out = r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, ignored: r.skipped } }
           : { ok: false, message: 'Playlist vide ou illisible' };

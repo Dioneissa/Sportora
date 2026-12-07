@@ -18,6 +18,7 @@ const activateBody = z.object({ deviceUuid: uuid, connectionId: uuid, bouquetId:
 const connectionBody = z.object({
   name: z.string().trim().min(1).max(80), kind: z.enum(['xtream', 'm3u']), server: z.string().max(300).optional(), username: z.string().min(1).max(200).optional(), password: z.string().min(1).max(200).optional(),
   url: z.string().max(2000).optional(), content: z.string().max(8_000_000).optional(), delivery: z.enum(['auto', 'relay', 'direct']).optional(),
+  profile: z.record(z.string(), z.unknown()).nullish(), // profil de source (User-Agent, Referer, en-têtes, limite) : validé et chiffré par le service
   allowedCountries: z.array(z.string().length(2)).max(250).optional(), blockedCountries: z.array(z.string().length(2)).max(250).optional(), confirmSourceAuthorized: z.literal(true, { error: 'Confirmez que la source est autorisée' }),
 });
 const bouquetBody = z.object({ code: z.string().regex(/^[A-Z0-9_]{2,40}$/), name: z.string().trim().min(1).max(80), description: z.string().max(300).nullish(), live: z.array(z.string().max(200)).max(2000).default([]), movie: z.array(z.string().max(200)).max(2000).default([]), series: z.array(z.string().max(200)).max(2000).default([]), isActive: z.boolean().default(true) });

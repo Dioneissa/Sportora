@@ -75,7 +75,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
   const [bouqId, setBouqId] = useState('');
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
-  const [line, setLine] = useState({ on: false, kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', ok: false, delivery: 'auto' });
+  const [line, setLine] = useState({ on: false, kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', ok: false, delivery: 'auto', userAgent: '', referer: '', maxConcurrent: '' });
 
   const load = useCallback(() => api<View & { history: Event[] }>(`/admin/devices/${id}`).then((d) => { setV(d); setMac(d.device.mac ?? ''); setName(d.device.name ?? ''); }).catch((e) => setMsg({ ok: false, text: e.message })), [id]);
   useEffect(() => { void load(); }, [load]);
@@ -90,6 +90,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
     try {
       const created = await api<{ id: string }>('/admin/iptv-connections', { method: 'POST', body: {
         name: `Ligne ${v?.device.activationCode ?? 'appareil'} · ${new Date().toLocaleDateString('fr-FR')}`, kind: line.kind, delivery: line.delivery, confirmSourceAuthorized: line.ok,
+        ...(line.userAgent.trim() || line.referer.trim() || line.maxConcurrent.trim() ? { profile: { ...(line.userAgent.trim() ? { userAgent: line.userAgent.trim() } : {}), ...(line.referer.trim() ? { referer: line.referer.trim() } : {}), ...(line.maxConcurrent.trim() ? { maxConcurrent: Number(line.maxConcurrent) } : {}) } } : {}),
         ...(line.kind === 'xtream' ? { server: line.server, username: line.username, password: line.password } : { url: line.url }),
       } });
       createdId = created.id;
@@ -158,6 +159,10 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
               </>
             ) : <input placeholder="URL de la liste M3U" type="password" autoComplete="off" style={{ width: 380 }} value={line.url} onChange={(e) => setLine({ ...line, url: e.target.value })} />}</p>
           <p><select value={line.delivery} title="Mode de livraison" onChange={(e) => setLine({ ...line, delivery: e.target.value })}><option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option><option value="direct">Direct chez le fournisseur (l&apos;app reçoit l&apos;URL de la ligne)</option></select></p>
+          <p className="muted small">Facultatif — seulement si le fournisseur l&apos;exige (documentation du panel). Chiffré avec les identifiants, jamais réaffiché.<br />
+            <input placeholder="User-Agent exigé" style={{ width: 240 }} value={line.userAgent} onChange={(e) => setLine({ ...line, userAgent: e.target.value })} />{' '}
+            <input placeholder="Referer exigé (https://…)" style={{ width: 240 }} value={line.referer} onChange={(e) => setLine({ ...line, referer: e.target.value })} />{' '}
+            <input placeholder="Requêtes simultanées max (1–20)" type="number" min={1} max={20} style={{ width: 200 }} value={line.maxConcurrent} onChange={(e) => setLine({ ...line, maxConcurrent: e.target.value })} /></p>
           <p><label><input type="checkbox" checked={line.ok} onChange={(e) => setLine({ ...line, ok: e.target.checked })} /> Je confirme que cette ligne est autorisée</label></p>
           <p>
             <select value={bouqId} onChange={(e) => setBouqId(e.target.value)}><option value="">Tout le catalogue</option>

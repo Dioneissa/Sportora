@@ -59,13 +59,14 @@ export default function Connexions() {
 
 function NewConnection({ onDone, onError }: { onDone: (t: string) => void; onError: (t: string) => void }) {
   const [open, setOpen] = useState(false);
-  const [f, setF] = useState({ name: '', kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', content: '', delivery: 'auto', countries: '', ok: false });
+  const [f, setF] = useState({ name: '', kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', content: '', delivery: 'auto', countries: '', ok: false, userAgent: '', referer: '', maxConcurrent: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   async function submit() {
     const blocked = f.countries.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
     try {
       await api('/admin/iptv-connections', { method: 'POST', body: {
         name: f.name, kind: f.kind, delivery: f.delivery, confirmSourceAuthorized: f.ok, ...(blocked.length ? { blockedCountries: blocked } : {}),
+        ...(f.userAgent.trim() || f.referer.trim() || f.maxConcurrent.trim() ? { profile: { ...(f.userAgent.trim() ? { userAgent: f.userAgent.trim() } : {}), ...(f.referer.trim() ? { referer: f.referer.trim() } : {}), ...(f.maxConcurrent.trim() ? { maxConcurrent: Number(f.maxConcurrent) } : {}) } } : {}),
         ...(f.kind === 'xtream' ? { server: f.server, username: f.username, password: f.password } : f.content ? { content: f.content } : { url: f.url }),
       } });
       setF({ ...f, password: '', url: '', content: '', ok: false }); setOpen(false); onDone('Connexion enregistrée (identifiants chiffrés).');
@@ -78,6 +79,10 @@ function NewConnection({ onDone, onError }: { onDone: (t: string) => void; onErr
       <p><input placeholder="Nom" value={f.name} onChange={(e) => set({ name: e.target.value })} />{' '}
         <select value={f.kind} onChange={(e) => set({ kind: e.target.value as 'xtream' | 'm3u' })}><option value="xtream">Xtream Codes</option><option value="m3u">M3U</option></select>{' '}
         <select value={f.delivery} onChange={(e) => set({ delivery: e.target.value })}><option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option><option value="direct">Direct chez le fournisseur (l'app reçoit l'URL de la ligne)</option></select></p>
+      <p className="muted small">Profil de source facultatif — seulement si le fournisseur l&apos;exige (documentation du panel). Chiffré avec les identifiants, jamais réaffiché.<br />
+        <input placeholder="User-Agent exigé" style={{ width: 240 }} value={f.userAgent} onChange={(e) => set({ userAgent: e.target.value })} />{' '}
+        <input placeholder="Referer exigé (https://…)" style={{ width: 240 }} value={f.referer} onChange={(e) => set({ referer: e.target.value })} />{' '}
+        <input placeholder="Requêtes simultanées max (1–20)" type="number" min={1} max={20} style={{ width: 200 }} value={f.maxConcurrent} onChange={(e) => set({ maxConcurrent: e.target.value })} /></p>
       {f.kind === 'xtream' ? (
         <p><input placeholder="Serveur (http://hote:port)" value={f.server} onChange={(e) => set({ server: e.target.value })} style={{ width: 280 }} />{' '}
           <input placeholder="Identifiant" autoComplete="off" value={f.username} onChange={(e) => set({ username: e.target.value })} />{' '}

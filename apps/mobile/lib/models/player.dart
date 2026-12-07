@@ -122,7 +122,9 @@ class EpgProgram {
 
 class PlayStart {
   final String url, protocol;
-  const PlayStart(this.url, this.protocol);
+  /// En-têtes (User-Agent, Referer) que le fournisseur exige en lecture directe ; vide sinon. Jamais de Cookie ni d'autorisation.
+  final Map<String, String> headers;
+  const PlayStart(this.url, this.protocol, {this.headers = const {}});
 }
 
 /// Offre IPTV vendable (le prix et la durée viennent du serveur ; jamais d'adresse ni d'identifiant de connexion).

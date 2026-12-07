@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
+import type { SourceProfile } from '../iptv/source-profile.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { ConnectionsService } from './connections.service.js';
 import { parseM3u, type M3uEntry } from './m3u.js';
@@ -44,15 +45,15 @@ export class CatalogService {
     if (hit && now - hit.at < TTL_MS) return hit;
     const c = await this.connections.secrets(connectionId);
     if (!c || c.secrets.kind !== 'm3u') throw new Error('connexion M3U introuvable');
-    const text = 'content' in c.secrets ? c.secrets.content : await this.fetchText(c.secrets.url);
+    const text = 'content' in c.secrets ? c.secrets.content : await this.fetchText(c.secrets.url, c.secrets.profile, connectionId);
     const key = Buffer.from(`${connectionId}:m3u-id`);
     const r = parseM3u(text, (u) => createHmac('sha256', key).update(u).digest('base64url').slice(0, 16));
     const loaded = { at: now, entries: r.entries, epgUrl: r.epgUrl };
     this.evict(this.mcache); this.mcache.set(connectionId, loaded);
     return loaded;
   }
-  private async fetchText(url: string): Promise<string> {
-    const res = await this.connections.fetcher(url);
+  private async fetchText(url: string, profile?: SourceProfile | null, key?: string): Promise<string> {
+    const res = await this.connections.fetcherFor(profile, key)(url);
     if (!res.ok) throw new Error(`playlist : HTTP ${res.status}`);
     const t = await res.text();
     if (t.length > 40_000_000) throw new Error('playlist trop volumineuse');
@@ -67,7 +68,7 @@ export class CatalogService {
     if (!c) throw new Error('connexion introuvable');
     let loaded: Loaded;
     if (c.secrets.kind === 'xtream') {
-      const x = this.connections.xtream(c.secrets);
+      const x = this.connections.xtream(c.secrets, connectionId);
       const [categories, items] = await Promise.all([x.categories(type), x.items(type)]);
       loaded = { at: now, categories, items };
     } else {
@@ -122,13 +123,13 @@ export class CatalogService {
   async series(connectionId: string, seriesId: string) {
     const c = await this.connections.secrets(connectionId);
     if (!c || c.secrets.kind !== 'xtream') return null;
-    const info = await this.connections.xtream(c.secrets).seriesInfo(seriesId);
+    const info = await this.connections.xtream(c.secrets, connectionId).seriesInfo(seriesId);
     return { name: info.name, plot: info.plot, cover: info.cover, seasons: [...info.seasons.entries()].sort((a, b) => a[0] - b[0]).map(([season, eps]) => ({ season, episodes: eps.map((e) => ({ id: e.id, episode: e.episode, title: e.title, durationSecs: e.durationSecs })) })) };
   }
   async episode(connectionId: string, seriesId: string, episodeId: string): Promise<XEpisode | null> {
     const c = await this.connections.secrets(connectionId);
     if (!c || c.secrets.kind !== 'xtream') return null;
-    const info = await this.connections.xtream(c.secrets).seriesInfo(seriesId);
+    const info = await this.connections.xtream(c.secrets, connectionId).seriesInfo(seriesId);
     for (const eps of info.seasons.values()) { const e = eps.find((x) => x.id === episodeId); if (e) return e; }
     return null;
   }
@@ -137,6 +138,6 @@ export class CatalogService {
   async epg(connectionId: string, streamId: string): Promise<{ available: boolean; programs: XEpg[] }> {
     const c = await this.connections.secrets(connectionId);
     if (!c || c.secrets.kind !== 'xtream') return { available: false, programs: [] };
-    try { const programs = await this.connections.xtream(c.secrets).epg(streamId); return { available: programs.length > 0, programs }; } catch { return { available: false, programs: [] }; }
+    try { const programs = await this.connections.xtream(c.secrets, connectionId).epg(streamId); return { available: programs.length > 0, programs }; } catch { return { available: false, programs: [] }; }
   }
 }

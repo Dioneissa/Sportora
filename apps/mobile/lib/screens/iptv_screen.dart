@@ -245,7 +245,7 @@ class IptvPlayerScreen extends StatefulWidget {
 class _IptvPlayerScreenState extends State<IptvPlayerScreen> {
   Future<List<PlayableSource>> _load() async {
     final p = await widget.api.playerPlay(widget.type, widget.id, seriesId: widget.seriesId);
-    return [PlayableSource(id: '${widget.type}:${widget.id}', protocol: p.protocol, url: p.url)];
+    return [PlayableSource(id: '${widget.type}:${widget.id}', protocol: p.protocol, url: p.url, headers: p.headers)];
   }
 
   @override

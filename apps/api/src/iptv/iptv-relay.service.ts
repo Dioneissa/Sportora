@@ -7,6 +7,7 @@ import { evaluateChannel, type ChannelAccess, type ChannelRow, type RightRow, ty
 import { redact } from './redact.js';
 import { signPlayback, verifyPlayback, type PlaybackClaims } from './playback-token.js';
 import { assertPublicHttpUrl, liveUrl, relayConfigFromEnv, type RelayConfig } from './relay.js';
+import { headersFor, Limiter, type SourceProfile } from './source-profile.js';
 
 /** Chaîne telle que lue en base, côté serveur uniquement (les URL de sources ne sortent jamais). */
 export interface ChannelFull extends ChannelRow {
@@ -17,7 +18,7 @@ export const CHANNEL_SELECT = 'id,name,external_id,is_active,is_demo,requires_pl
   + 'rights:iptv_channel_rights(source_id,allowed_countries,blocked_countries,valid_from,valid_until,license_reference)';
 
 /** Lecture d'un contenu d'une connexion IPTV d'appareil : URL amont (jamais exposée), identifiants à surveiller, segments directs autorisés ou non. */
-export interface ConnectionPlayback { url: string; secrets: string[]; direct: boolean }
+export interface ConnectionPlayback { url: string; secrets: string[]; direct: boolean; profile?: SourceProfile | null; key?: string }
 export type ConnectionResolver = (claims: PlaybackClaims) => Promise<ConnectionPlayback | null>;
 
 const MAX_HOPS = 4;
@@ -40,6 +41,7 @@ export class IptvRelayService {
   /** Délai de revérification de l'accès d'un appareil (activation, durée, suspension) : court, car c'est lui qui coupe l'accès à l'expiration. */
   connRecheckMs = 5_000;
   private readonly connCache = new Map<string, { at: number; v: ConnectionPlayback | null }>();
+  private readonly limiter = new Limiter();
 
   constructor(private readonly db: SupabaseService, @Optional() private readonly accessSvc?: AccessService) {
     try { this.cfg = relayConfigFromEnv(); } catch (e) { this.cfg = null; this.log.error(`Configuration IPTV invalide : ${(e as Error).message}`); }
@@ -133,20 +135,25 @@ export class IptvRelayService {
   decryptUpstream(blob: string, sid: string) { return this.cfg!.box.decrypt(blob, sid); }
 
   /** Requête amont avec redirections suivies à la main (chaque saut est contrôlé). */
-  async fetchUpstream(url: string, range?: string): Promise<{ res: Response; finalUrl: string }> {
-    let cur = url;
-    for (let hop = 0; hop <= MAX_HOPS; hop++) {
-      await assertPublicHttpUrl(cur, this.allowPrivate || this.isLineHost(cur));
-      // Le délai ne vaut que jusqu'aux en-têtes : un film ou un direct continu ne doit pas être coupé au bout de 15 s.
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), UPSTREAM_TIMEOUT_MS);
-      let res: Response;
-      try { res = await fetch(cur, { redirect: 'manual', signal: ctl.signal, headers: { 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20', ...(range ? { Range: range } : {}) } }); }
-      finally { clearTimeout(timer); }
-      if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { cur = new URL(res.headers.get('location')!, cur).href; await res.body?.cancel(); continue; }
-      return { res, finalUrl: cur };
-    }
-    throw new Error('trop de redirections amont');
+  async fetchUpstream(url: string, range?: string, opts?: { profile?: SourceProfile | null; key?: string }): Promise<{ res: Response; finalUrl: string }> {
+    const profile = opts?.profile ?? null;
+    // Limite de simultanéité (facultative) : s'applique jusqu'à la réception des en-têtes, donc à la rafale playlist + sous-playlist + segments.
+    return this.limiter.run(opts?.key ?? '', profile?.maxConcurrent, async () => {
+      let cur = url;
+      let origin = ''; try { origin = new URL(url).origin; } catch { /* rejeté juste après par le contrôle d'adresse */ }
+      for (let hop = 0; hop <= MAX_HOPS; hop++) {
+        await assertPublicHttpUrl(cur, this.allowPrivate || this.isLineHost(cur));
+        // Le délai ne vaut que jusqu'aux en-têtes : un film ou un direct continu ne doit pas être coupé au bout de 15 s.
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), UPSTREAM_TIMEOUT_MS);
+        let res: Response;
+        try { res = await fetch(cur, { redirect: 'manual', signal: ctl.signal, headers: headersFor(profile, cur, origin, range) }); }
+        finally { clearTimeout(timer); }
+        if (res.status >= 300 && res.status < 400 && res.headers.get('location')) { cur = new URL(res.headers.get('location')!, cur).href; await res.body?.cancel(); continue; }
+        return { res, finalUrl: cur };
+      }
+      throw new Error('trop de redirections amont');
+    });
   }
 
   /** L'hôte de la ligne est fixé par la configuration : on ne lui applique pas le contrôle d'adresse publique. */

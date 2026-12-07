@@ -295,6 +295,35 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     expect(web).toMatchObject({ direct: true }); expect(web.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
   });
 
+  it('5a-bis. Profil de source : chiffré avec les identifiants, jamais affiché ; direct → User-Agent/Referer seulement ; relais → profil appliqué ; entrée invalide refusée', async () => {
+    const profile = { userAgent: 'Agent/7', referer: 'https://portail.test/', headers: { Cookie: 'sess=COOKIE-SECRET', 'X-Token': 'tok-secret' }, maxConcurrent: 2 };
+    await expect(xtream({ profile: { userAgent: 'x\r\nEvil: 1' } })).rejects.toThrow(/Profil de source/);
+    await expect(xtream({ profile: { headers: { Host: 'autre' } } })).rejects.toThrow(/Profil de source/);
+    const direct = await xtream({ delivery: 'direct', profile });
+    const enc = String(db.tables.iptv_connections!.find((r) => r.id === direct.id)!.secret_enc);
+    for (const s of ['Agent/7', 'COOKIE-SECRET', 'tok-secret', 'portail.test']) expect(enc).not.toContain(s);   // chiffré avec les identifiants
+    expect(JSON.stringify(await connections.list())).not.toMatch(/Agent\/7|COOKIE-SECRET|tok-secret|portail\.test|profile/);
+    expect(JSON.stringify(direct)).not.toMatch(/Agent\/7|COOKIE-SECRET|profile/);
+    const { device } = await newDevice();
+    await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: direct.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    const live = await player.play(device, { type: 'live', id: '101' }, ctx(), T0);
+    expect(live).toMatchObject({ direct: true, headers: { 'User-Agent': 'Agent/7', Referer: 'https://portail.test/' } });
+    expect(JSON.stringify(live)).not.toMatch(/COOKIE-SECRET|tok-secret|Cookie|X-Token/i);   // jamais Cookie ni en-têtes d'authentification côté application
+    // Sans profil : aucune clé « headers » dans la réponse (comportement inchangé).
+    const plain = await xtream({ name: 'Sans profil', delivery: 'direct' });
+    const d2 = (await newDevice()).device;
+    await activations.activate(ADMIN, { deviceUuid: d2.id, connectionId: plain.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    expect(await player.play(d2, { type: 'live', id: '101' }, ctx(), T0)).not.toHaveProperty('headers');
+    // Relais : le contexte de lecture porte le profil (User-Agent, Referer, en-têtes, limite) pour chaque requête vers le fournisseur.
+    const relayed = await xtream({ name: 'Relayée', delivery: 'relay', profile });
+    const d3 = (await newDevice()).device;
+    await activations.activate(ADMIN, { deviceUuid: d3.id, connectionId: relayed.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    const via = await player.play(d3, { type: 'live', id: '101' }, ctx(), T0);
+    const v = relay.verify(tokenOf(via.playUrl)); expect(v.ok).toBe(true);
+    const c = await relay.contextFor((v as { ok: true; claims: never }).claims);
+    expect(c?.profile).toEqual(profile); expect(c?.key).toBe(relayed.id);
+  });
+
   it('5b. Lecture : URL SPORTORA à jeton (jamais le fournisseur) ; HLS mixte direct/relais ; film en lecture par morceaux', async () => {
     const c = await xtream();
     const { device } = await newDevice();

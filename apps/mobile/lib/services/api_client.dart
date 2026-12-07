@@ -109,7 +109,9 @@ class ApiClient {
   /// URL de lecture temporaire fournie par le serveur (jamais d'identifiants du fournisseur côté application).
   Future<PlayStart> playerPlay(String type, String id, {String? seriesId}) async {
     final r = Map<String, dynamic>.from(await _send('POST', '/player/play', null, {'type': type, 'id': id, 'seriesId': ?seriesId}) as Map);
-    return PlayStart(r['playUrl'] as String, (r['protocol'] ?? 'hls') as String);
+    final h = r['headers'];
+    return PlayStart(r['playUrl'] as String, (r['protocol'] ?? 'hls') as String,
+        headers: h is Map ? {for (final e in h.entries) if (e.value is String) e.key.toString(): e.value as String} : const {});
   }
 
   Future<List<Sport>> sports() async =>

@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { IptvRelayService, type ConnectionPlayback } from '../iptv/iptv-relay.service.js';
 import type { PlaybackClaims } from '../iptv/playback-token.js';
+import { mergeProfiles, publicHeaders, type SourceProfile } from '../iptv/source-profile.js';
 import { ActivationService } from './activation.service.js';
 import { CatalogService } from './catalog.service.js';
 import { ConnectionsService } from './connections.service.js';
@@ -44,7 +45,7 @@ export class PlayerService {
     if (dt > 1000) this.log.warn(`catalogue lu en ${dt} ms (cache froid) avant lecture`);
     if (!item) throw new NotFoundException('Contenu introuvable dans votre bouquet');
 
-    let ext: string | null = null; let kind: 'hls' | 'media' = 'media'; let m3uUrl: string | null = null;
+    let ext: string | null = null; let kind: 'hls' | 'media' = 'media'; let m3uUrl: string | null = null; let entryProfile: SourceProfile | undefined;
     if (conn.secrets.kind === 'xtream') {
       if (req.type === 'live') kind = 'hls';
       else if (req.type === 'movie') ext = item.ext ?? 'mp4';
@@ -56,7 +57,7 @@ export class PlayerService {
     } else {
       const e = await this.catalog.m3uEntry(ent.connectionId, req.id);
       if (!e || req.type === 'episode') throw new NotFoundException('Contenu introuvable');
-      m3uUrl = e.url;
+      m3uUrl = e.url; entryProfile = e.profile;
       kind = /\.m3u8?(\?|$)/i.test(new URL(e.url).pathname + new URL(e.url).search) ? 'hls' : 'media';
       ext = e.ext ?? (kind === 'media' ? 'ts' : null);
     }
@@ -69,7 +70,9 @@ export class PlayerService {
       const upstream = x
         ? (req.type === 'live' ? x.liveUrl(req.id, 'm3u8') : req.type === 'movie' ? x.movieUrl(req.id, ext ?? 'mp4') : x.episodeUrl(req.id, ext ?? 'mp4'))
         : m3uUrl;
-      if (upstream) return { playUrl: upstream, protocol: kind === 'hls' ? 'hls' : 'progressive', expiresInSeconds: 6 * 3600, direct: true };
+      // User-Agent et Referer exigés par le fournisseur : transmis au lecteur (jamais Cookie ni Authorization).
+      const headers = publicHeaders(mergeProfiles(conn.secrets.profile, entryProfile));
+      if (upstream) return { playUrl: upstream, protocol: kind === 'hls' ? 'hls' : 'progressive', expiresInSeconds: 6 * 3600, direct: true, ...(Object.keys(headers).length ? { headers } : {}) };
     }
     const direct = conn.row.delivery === 'auto' && ctx.platform !== 'web' && conn.secrets.kind === 'xtream';
     const ttl = kind === 'hls' ? this.relay.cfg.ttlSeconds : Math.max(this.relay.cfg.ttlSeconds, 6 * 3600);
@@ -90,12 +93,12 @@ export class PlayerService {
     const [type, id, ext] = c.it.split(':') as [string, string, string | undefined];
     try {
       if (conn.secrets.kind === 'xtream') {
-        const x = this.connections.xtream(conn.secrets);
+        const x = this.connections.xtream(conn.secrets, c.cn);
         const url = type === 'live' ? x.liveUrl(id, 'm3u8') : type === 'movie' ? x.movieUrl(id, ext ?? 'mp4') : type === 'episode' ? x.episodeUrl(id, ext ?? 'mp4') : null;
-        return url ? { url, secrets: x.secrets, direct: c.dr === true && conn.row.delivery === 'auto' } : null;
+        return url ? { url, secrets: x.secrets, direct: c.dr === true && conn.row.delivery === 'auto', profile: conn.secrets.profile ?? null, key: c.cn } : null;
       }
       const e = await this.catalog.m3uEntry(c.cn, id);
-      return e ? { url: e.url, secrets: [], direct: false } : null; // M3U : les identifiants sont dans l'URL, on relaie tout
+      return e ? { url: e.url, secrets: [], direct: false, profile: mergeProfiles(conn.secrets.profile, e.profile), key: c.cn } : null; // M3U : les identifiants sont dans l'URL, on relaie tout
     } catch { return null; }
   }
 }

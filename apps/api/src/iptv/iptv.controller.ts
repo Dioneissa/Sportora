@@ -7,8 +7,10 @@ import { redact } from './redact.js';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
 import { canGoDirect, looksLikePlaylist, rewritePlaylist } from './relay.js';
+import type { SourceProfile } from './source-profile.js';
 import type { PlaybackClaims } from './playback-token.js';
 
+interface RelayCtx { direct: boolean; secrets: string[]; profile: SourceProfile | null; key?: string }
 const PLAYLIST_TYPE = 'application/vnd.apple.mpegurl';
 const MAX_PLAYLIST_BYTES = 2_000_000;
 
@@ -101,17 +103,17 @@ export class IptvController {
   }
 
   /** Contexte d'une connexion d'appareil (identifiants à ne jamais laisser sortir, segments directs permis). */
-  private async ctx(claims: PlaybackClaims): Promise<{ direct: boolean; secrets: string[] } | undefined> {
+  private async ctx(claims: PlaybackClaims): Promise<RelayCtx | undefined> {
     if (!claims.cn) return undefined;
     const c = await this.relay.contextFor(claims);
-    return c ? { direct: c.direct, secrets: c.secrets } : undefined;
+    return c ? { direct: c.direct, secrets: c.secrets, profile: c.profile ?? null, key: c.key } : undefined;
   }
 
-  private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: { direct: boolean; secrets: string[] }) {
+  private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: RelayCtx) {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
     const t0 = Date.now();
-    try { up = await this.relay.fetchUpstream(url, range); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) {
+    try { up = await this.relay.fetchUpstream(url, range, ctx ? { profile: ctx.profile, key: ctx.key } : undefined); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) {
       const d = diagnoseError(e); // code fermé seulement : le message d'origine peut contenir l'adresse du fournisseur
       this.trace(`amont injoignable [${d}] ${DIAG_LABELS[d]}`, url, d);
       res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;
