@@ -58,6 +58,7 @@ class _Inactive extends StatelessWidget {
             SelectableText(session.activationCode ?? 'Non disponible', style: display(28, color: AppColors.accent, spacing: 2)),
             const SizedBox(height: 6),
             const Text('Communiquez ce code à votre revendeur pour activer votre abonnement. Aucun compte n’est nécessaire.', style: TextStyle(color: AppColors.muted, fontSize: 13)),
+            if (api.deviceId != null) Padding(padding: const EdgeInsets.only(top: 8), child: SelectableText('Identifiant de l’appareil : ${api.deviceId}', style: const TextStyle(color: AppColors.muted, fontSize: 12))),
           ]),
         ),
         const SizedBox(height: 16),
