@@ -10,7 +10,7 @@ const uuid = z.uuid();
 const dateStr = z.string().datetime({ offset: true }).transform((s) => new Date(s));
 const source = z.object({
   kind: z.enum(['xtream', 'm3u']), server: z.string().max(300).optional(), username: z.string().min(1).max(200).optional(), password: z.string().min(1).max(200).optional(),
-  url: z.string().max(2000).optional(), content: z.string().max(8_000_000).optional(), label: z.string().max(80).nullish(), delivery: z.enum(['auto', 'relay']).optional(),
+  url: z.string().max(2000).optional(), content: z.string().max(8_000_000).optional(), label: z.string().max(80).nullish(), delivery: z.enum(['auto', 'relay', 'direct']).optional(),
   confirmSourceAuthorized: z.literal(true, { error: 'Confirmez que la playlist est autorisée' }),
 });
 const activateBody = source.extend({

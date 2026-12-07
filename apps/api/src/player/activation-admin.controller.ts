@@ -17,7 +17,7 @@ const dateStr = z.string().datetime({ offset: true }).transform((s) => new Date(
 const activateBody = z.object({ deviceUuid: uuid, connectionId: uuid, bouquetId: uuid.nullish(), kind, startsAt: dateStr.optional(), endsAt: dateStr.optional(), days: z.number().int().min(1).max(3650).optional(), maxDevices: z.number().int().min(1).max(20).optional(), note: z.string().max(300).nullish() });
 const connectionBody = z.object({
   name: z.string().trim().min(1).max(80), kind: z.enum(['xtream', 'm3u']), server: z.string().max(300).optional(), username: z.string().min(1).max(200).optional(), password: z.string().min(1).max(200).optional(),
-  url: z.string().max(2000).optional(), content: z.string().max(8_000_000).optional(), delivery: z.enum(['auto', 'relay']).optional(),
+  url: z.string().max(2000).optional(), content: z.string().max(8_000_000).optional(), delivery: z.enum(['auto', 'relay', 'direct']).optional(),
   allowedCountries: z.array(z.string().length(2)).max(250).optional(), blockedCountries: z.array(z.string().length(2)).max(250).optional(), confirmSourceAuthorized: z.literal(true, { error: 'Confirmez que la source est autorisée' }),
 });
 const bouquetBody = z.object({ code: z.string().regex(/^[A-Z0-9_]{2,40}$/), name: z.string().trim().min(1).max(80), description: z.string().max(300).nullish(), live: z.array(z.string().max(200)).max(2000).default([]), movie: z.array(z.string().max(200)).max(2000).default([]), series: z.array(z.string().max(200)).max(2000).default([]), isActive: z.boolean().default(true) });
@@ -87,7 +87,7 @@ export class ActivationAdminController {
   createConn(@Body() raw: unknown, @Req() r: R) { return this.connections.create(r.user.id, this.parse(connectionBody, raw)); }
   @MinRole('admin') @Patch('iptv-connections/:id')
   async updConn(@Param('id', new ParseUUIDPipe()) id: string, @Body() raw: unknown, @Req() r: R) {
-    const b = this.parse(z.object({ name: z.string().max(80).optional(), isActive: z.boolean().optional(), delivery: z.enum(['auto', 'relay']).optional(), allowedCountries: z.array(z.string().length(2)).optional(), blockedCountries: z.array(z.string().length(2)).optional() }), raw);
+    const b = this.parse(z.object({ name: z.string().max(80).optional(), isActive: z.boolean().optional(), delivery: z.enum(['auto', 'relay', 'direct']).optional(), allowedCountries: z.array(z.string().length(2)).optional(), blockedCountries: z.array(z.string().length(2)).optional() }), raw);
     const out = await this.connections.update(r.user.id, id, b); this.catalog.clear(id); return out;
   }
   @MinRole('admin') @Post('iptv-connections/:id/test')

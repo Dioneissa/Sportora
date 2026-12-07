@@ -7,7 +7,7 @@ import { ConnectionsService, type ConnectionInput } from './connections.service.
 import { deviceState, type ActivationKind } from './device-rules.js';
 import { DeviceService } from './device.service.js';
 
-export interface ExternalSource { kind: 'xtream' | 'm3u'; server?: string; username?: string; password?: string; url?: string; content?: string; label?: string | null; delivery?: 'auto' | 'relay'; confirmSourceAuthorized: boolean }
+export interface ExternalSource { kind: 'xtream' | 'm3u'; server?: string; username?: string; password?: string; url?: string; content?: string; label?: string | null; delivery?: 'auto' | 'relay' | 'direct'; confirmSourceAuthorized: boolean }
 export interface ExternalActivateInput extends ExternalSource {
   device: { deviceId?: string | null; activationCode?: string | null; mac?: string | null };
   plan: ActivationKind; startsAt?: Date; endsAt?: Date; days?: number; maxDevices?: number; note?: string | null; bouquetId?: string | null;

@@ -44,7 +44,7 @@ export class PlayerService {
     if (dt > 1000) this.log.warn(`catalogue lu en ${dt} ms (cache froid) avant lecture`);
     if (!item) throw new NotFoundException('Contenu introuvable dans votre bouquet');
 
-    let ext: string | null = null; let kind: 'hls' | 'media' = 'media';
+    let ext: string | null = null; let kind: 'hls' | 'media' = 'media'; let m3uUrl: string | null = null;
     if (conn.secrets.kind === 'xtream') {
       if (req.type === 'live') kind = 'hls';
       else if (req.type === 'movie') ext = item.ext ?? 'mp4';
@@ -56,8 +56,19 @@ export class PlayerService {
     } else {
       const e = await this.catalog.m3uEntry(ent.connectionId, req.id);
       if (!e || req.type === 'episode') throw new NotFoundException('Contenu introuvable');
+      m3uUrl = e.url;
       kind = /\.m3u8?(\?|$)/i.test(new URL(e.url).pathname + new URL(e.url).search) ? 'hls' : 'media';
       ext = e.ext ?? (kind === 'media' ? 'ts' : null);
+    }
+    // Mode « direct » (réglé par connexion) : l'application lit chez le fournisseur avec l'URL de la ligne, comme un lecteur IPTV classique.
+    // L'accès (activation, durée, bouquet, pays) vient d'être vérifié ; en revanche le relais ne peut plus couper un flux déjà ouvert.
+    // Jamais pour le web : le navigateur ne peut pas lire un flux fournisseur (CORS, http en page https) — il reste relayé.
+    if (conn.row.delivery === 'direct' && ctx.platform !== 'web') {
+      const x = conn.secrets.kind === 'xtream' ? this.connections.xtream(conn.secrets) : null;
+      const upstream = x
+        ? (req.type === 'live' ? x.liveUrl(req.id, 'm3u8') : req.type === 'movie' ? x.movieUrl(req.id, ext ?? 'mp4') : x.episodeUrl(req.id, ext ?? 'mp4'))
+        : m3uUrl;
+      if (upstream) return { playUrl: upstream, protocol: kind === 'hls' ? 'hls' : 'progressive', expiresInSeconds: 6 * 3600, direct: true };
     }
     const direct = conn.row.delivery === 'auto' && ctx.platform !== 'web' && conn.secrets.kind === 'xtream';
     const ttl = kind === 'hls' ? this.relay.cfg.ttlSeconds : Math.max(this.relay.cfg.ttlSeconds, 6 * 3600);

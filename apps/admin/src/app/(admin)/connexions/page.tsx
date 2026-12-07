@@ -31,7 +31,11 @@ export default function Connexions() {
         {conns.map((c) => (
           <tr key={c.id}>
             <td>{c.name}{!c.is_active && <span className="muted small"> (désactivée)</span>}</td>
-            <td>{c.kind === 'xtream' ? 'Xtream Codes' : 'M3U'}</td><td>{c.host_hint ?? '—'}</td>
+            <td>{c.kind === 'xtream' ? 'Xtream Codes' : 'M3U'}</td>
+            <td>{c.host_hint ?? '—'}<br />
+              <select value={c.delivery} title="Mode de livraison" onChange={(e) => act('Mode de livraison', () => api(`/admin/iptv-connections/${c.id}`, { method: 'PATCH', body: { delivery: e.target.value } }))}>
+                <option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option><option value="direct">Direct chez le fournisseur</option>
+              </select></td>
             <td>{c.last_checked_at ? `${c.last_status ?? 'Non disponible'} · ${fmt(c.last_checked_at)}` : 'Jamais testée'}</td>
             <td>
               <button onClick={() => act('Test', () => api(`/admin/iptv-connections/${c.id}/test`, { method: 'POST' }))}>Tester</button>{' '}
@@ -73,7 +77,7 @@ function NewConnection({ onDone, onError }: { onDone: (t: string) => void; onErr
       <h4>Nouvelle connexion</h4>
       <p><input placeholder="Nom" value={f.name} onChange={(e) => set({ name: e.target.value })} />{' '}
         <select value={f.kind} onChange={(e) => set({ kind: e.target.value as 'xtream' | 'm3u' })}><option value="xtream">Xtream Codes</option><option value="m3u">M3U</option></select>{' '}
-        <select value={f.delivery} onChange={(e) => set({ delivery: e.target.value })}><option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option></select></p>
+        <select value={f.delivery} onChange={(e) => set({ delivery: e.target.value })}><option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option><option value="direct">Direct chez le fournisseur (l'app reçoit l'URL de la ligne)</option></select></p>
       {f.kind === 'xtream' ? (
         <p><input placeholder="Serveur (http://hote:port)" value={f.server} onChange={(e) => set({ server: e.target.value })} style={{ width: 280 }} />{' '}
           <input placeholder="Identifiant" autoComplete="off" value={f.username} onChange={(e) => set({ username: e.target.value })} />{' '}

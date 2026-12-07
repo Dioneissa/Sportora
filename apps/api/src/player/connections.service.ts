@@ -8,7 +8,7 @@ import { normalizeServer, XtreamClient, XtreamError, type Fetcher } from './xtre
 
 export type ConnectionKind = 'xtream' | 'm3u';
 export interface ConnectionRow {
-  id: string; name: string; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay'; allowed_countries: string[]; blocked_countries: string[];
+  id: string; name: string; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay' | 'direct'; allowed_countries: string[]; blocked_countries: string[];
   is_active: boolean; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; created_at: string;
 }
 /** Secrets déchiffrés : ne quittent jamais ce module (jamais renvoyés par une API, jamais dans un journal). */
@@ -16,9 +16,9 @@ export type ConnectionSecrets = { kind: 'xtream'; server: string; username: stri
 
 export interface ConnectionInput {
   name: string; kind: ConnectionKind; server?: string; username?: string; password?: string; url?: string; content?: string;
-  delivery?: 'auto' | 'relay'; allowedCountries?: string[]; blockedCountries?: string[]; confirmSourceAuthorized: boolean;
+  delivery?: 'auto' | 'relay' | 'direct'; allowedCountries?: string[]; blockedCountries?: string[]; confirmSourceAuthorized: boolean;
 }
-export interface ExternalRow { id: string; label: string | null; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay'; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; wiped_at: string | null; secret_enc?: string; created_at: string }
+export interface ExternalRow { id: string; label: string | null; kind: ConnectionKind; host_hint: string | null; delivery: 'auto' | 'relay' | 'direct'; source_confirmed_at: string; last_checked_at: string | null; last_status: string | null; wiped_at: string | null; secret_enc?: string; created_at: string }
 export const EXT_COLS = 'id,label,kind,host_hint,delivery,source_confirmed_at,last_checked_at,last_status,wiped_at,created_at';
 const PUBLIC_COLS = 'id,name,kind,host_hint,delivery,allowed_countries,blocked_countries,is_active,source_confirmed_at,last_checked_at,last_status,created_at';
 const MAX_M3U_FILE = 8_000_000;
@@ -154,7 +154,7 @@ export class ConnectionsService {
     return new XtreamClient(s.server, s.username, s.password, this.fetcher);
   }
 
-  async update(actor: string, id: string, p: { name?: string; isActive?: boolean; delivery?: 'auto' | 'relay'; allowedCountries?: string[]; blockedCountries?: string[] }) {
+  async update(actor: string, id: string, p: { name?: string; isActive?: boolean; delivery?: 'auto' | 'relay' | 'direct'; allowedCountries?: string[]; blockedCountries?: string[] }) {
     const patch: Record<string, unknown> = {};
     if (p.name !== undefined) patch.name = p.name.trim().slice(0, 80);
     if (p.isActive !== undefined) patch.is_active = p.isActive;

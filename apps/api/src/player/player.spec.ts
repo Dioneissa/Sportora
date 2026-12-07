@@ -281,6 +281,20 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await expect(player.play(d2, { type: 'live', id: '102' }, ctx(), at(1000))).rejects.toThrow(/bouquet/);
   });
 
+  it('5a. Livraison « direct » : l\'app reçoit l\'URL de la ligne (accès vérifié) ; le web reste relayé ; sans accès, rien ne sort', async () => {
+    const c = await xtream({ delivery: 'direct' });
+    const { device } = await newDevice();
+    await expect(player.play(device, { type: 'live', id: '101' }, ctx(), T0)).rejects.toThrow();   // pas d'activation : aucune URL
+    await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: c.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    const live = await player.play(device, { type: 'live', id: '101' }, ctx(), T0);
+    expect(live).toMatchObject({ protocol: 'hls', direct: true });
+    expect(live.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
+    const movie = await player.play(device, { type: 'movie', id: '201' }, ctx(), T0);
+    expect(movie.protocol).toBe('progressive'); expect(movie.playUrl).toMatch(/\/movie\/cli-user-xyz\/cli-pass-secret\/201\.mkv$/);
+    const web = await player.play(device, { type: 'live', id: '101' }, ctx('web'), T0);
+    expect(web.playUrl).toMatch(/\/v1\/iptv\/play\//); for (const s of [XPASS, XUSER]) expect(web.playUrl).not.toContain(s);
+  });
+
   it('5b. Lecture : URL SPORTORA à jeton (jamais le fournisseur) ; HLS mixte direct/relais ; film en lecture par morceaux', async () => {
     const c = await xtream();
     const { device } = await newDevice();
