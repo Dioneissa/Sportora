@@ -27,7 +27,7 @@ class LivePlayer extends StatefulWidget {
   const LivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.maxRetries = 2});
   @override
   State<LivePlayer> createState() => _LivePlayerState();
-  static bool get _desktop => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+  static bool get _desktop => !kIsWeb; // media_kit (libmpv) sur toutes les plateformes natives ; le web garde video_player (hls.js)
 }
 
 class _LivePlayerState extends State<LivePlayer> {

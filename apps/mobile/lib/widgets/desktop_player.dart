@@ -10,7 +10,7 @@ import 'live_player.dart' show SourceLoader, PlaybackErrorReporter, LoadErrorBui
 import '../models/tv.dart';
 
 /// À appeler au démarrage : prépare le moteur de lecture des ordinateurs.
-void initDesktopPlayer() { if (defaultTargetPlatform == TargetPlatform.windows) MediaKit.ensureInitialized(); }
+void initDesktopPlayer() => MediaKit.ensureInitialized();
 
 /// Lecteur Windows (video_player n'y existe pas) : même contrat que LivePlayer — première source lisible, bascule sur la
 /// suivante en cas d'échec, message clair si le fournisseur refuse, jamais d'écran bloqué.
@@ -64,7 +64,7 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
 
   Future<void> _open(int from, int gen) async {
     var i = from;
-    while (i < _sources.length && !protocolSupported(_sources[i].protocol, drm: _sources[i].drm, platform: TargetPlatform.windows)) {
+    while (i < _sources.length && !protocolSupported(_sources[i].protocol, drm: _sources[i].drm, platform: defaultTargetPlatform)) {
       widget.onError?.call('unsupported', 'format non pris en charge (${_sources[i].protocol})', _sources[i].id);
       i++;
     }

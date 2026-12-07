@@ -291,8 +291,8 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     expect(live.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
     const movie = await player.play(device, { type: 'movie', id: '201' }, ctx(), T0);
     expect(movie.protocol).toBe('progressive'); expect(movie.playUrl).toMatch(/\/movie\/cli-user-xyz\/cli-pass-secret\/201\.mkv$/);
-    const web = await player.play(device, { type: 'live', id: '101' }, ctx('web'), T0);
-    expect(web.playUrl).toMatch(/\/v1\/iptv\/play\//); for (const s of [XPASS, XUSER]) expect(web.playUrl).not.toContain(s);
+    const web = await player.play(device, { type: 'live', id: '101' }, ctx('web'), T0);   // le web aussi (si le fournisseur autorise CORS)
+    expect(web).toMatchObject({ direct: true }); expect(web.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
   });
 
   it('5b. Lecture : URL SPORTORA à jeton (jamais le fournisseur) ; HLS mixte direct/relais ; film en lecture par morceaux', async () => {

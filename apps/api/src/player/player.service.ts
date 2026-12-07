@@ -62,8 +62,9 @@ export class PlayerService {
     }
     // Mode « direct » (réglé par connexion) : l'application lit chez le fournisseur avec l'URL de la ligne, comme un lecteur IPTV classique.
     // L'accès (activation, durée, bouquet, pays) vient d'être vérifié ; en revanche le relais ne peut plus couper un flux déjà ouvert.
-    // Jamais pour le web : le navigateur ne peut pas lire un flux fournisseur (CORS, http en page https) — il reste relayé.
-    if (conn.row.delivery === 'direct' && ctx.platform !== 'web') {
+    // Web inclus : beaucoup de panels répondent avec Access-Control-Allow-Origin: * (vérifié sur celui de test). Limite du navigateur :
+    // une page https ne peut pas charger un fournisseur en http (contenu mixte) ; dans ce cas, garder la connexion en « auto » ou « relay ».
+    if (conn.row.delivery === 'direct') {
       const x = conn.secrets.kind === 'xtream' ? this.connections.xtream(conn.secrets) : null;
       const upstream = x
         ? (req.type === 'live' ? x.liveUrl(req.id, 'm3u8') : req.type === 'movie' ? x.movieUrl(req.id, ext ?? 'mp4') : x.episodeUrl(req.id, ext ?? 'mp4'))
