@@ -10,7 +10,8 @@ class DesktopLivePlayer extends StatelessWidget {
   final LoadErrorBuilder? errorBuilder;
   final bool isLive;
   final bool autoPlay;
-  const DesktopLivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true});
+  final VoidCallback? onNext, onPrevious;
+  const DesktopLivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.onNext, this.onPrevious});
   @override
   Widget build(BuildContext context) => const SizedBox.shrink();
 }

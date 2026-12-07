@@ -25,7 +25,9 @@ class LivePlayer extends StatefulWidget {
   final bool isLive;
   final bool autoPlay;
   final int maxRetries;
-  const LivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.maxRetries = 2});
+  /// Zapping : chaîne suivante / précédente (null = pas de zapping, ex. un film).
+  final VoidCallback? onNext, onPrevious;
+  const LivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.maxRetries = 2, this.onNext, this.onPrevious});
   @override
   State<LivePlayer> createState() => _LivePlayerState();
   static bool get _desktop => !kIsWeb; // media_kit (libmpv) sur toutes les plateformes natives ; le web garde video_player (hls.js)
@@ -185,7 +187,7 @@ class _LivePlayerState extends State<LivePlayer> {
 
   @override
   Widget build(BuildContext context) {
-    if (LivePlayer._desktop) return DesktopLivePlayer(load: widget.load, onError: widget.onError, errorBuilder: widget.errorBuilder, isLive: widget.isLive, autoPlay: widget.autoPlay);
+    if (LivePlayer._desktop) return DesktopLivePlayer(load: widget.load, onError: widget.onError, errorBuilder: widget.errorBuilder, isLive: widget.isLive, autoPlay: widget.autoPlay, onNext: widget.onNext, onPrevious: widget.onPrevious);
     if (_loadError != null) {
       final b = widget.errorBuilder;
       return b != null ? b(context, _loadError!, _boot) : _message('$_loadError', _boot);
@@ -209,6 +211,9 @@ class _LivePlayerState extends State<LivePlayer> {
         const SingleActivator(LogicalKeyboardKey.arrowDown): () => _volume(-0.1),
         const SingleActivator(LogicalKeyboardKey.pageDown): () { if (_index + 1 < _sources.length) _switchTo(_index + 1); },
         const SingleActivator(LogicalKeyboardKey.pageUp): () { if (_index > 0) _switchTo(_index - 1); },
+        // Touches « Chaîne + / − » : zapping (les touches Page restent réservées au changement de source sur le web).
+        if (widget.onNext != null) const SingleActivator(LogicalKeyboardKey.channelDown): widget.onNext!,
+        if (widget.onPrevious != null) const SingleActivator(LogicalKeyboardKey.channelUp): widget.onPrevious!,
       },
       child: Focus(
         autofocus: true,

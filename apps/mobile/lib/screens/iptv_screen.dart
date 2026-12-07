@@ -154,7 +154,11 @@ class _BrowserState extends State<_Browser> with AutomaticKeepAliveClientMixin {
     if (widget.type == 'series') {
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => _SeriesScreen(api: widget.api, id: it.id, title: it.name)));
     } else {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => IptvPlayerScreen(api: widget.api, type: widget.type == 'live' ? 'live' : 'movie', id: it.id, title: it.name, epg: widget.type == 'live')));
+      final live = widget.type == 'live';
+      final items = live ? (_page?.items ?? const <PlayerItem>[]) : const <PlayerItem>[];
+      final at = items.indexWhere((x) => x.id == it.id);
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => IptvPlayerScreen(
+        api: widget.api, type: live ? 'live' : 'movie', id: it.id, title: it.name, epg: live, channels: items, index: at < 0 ? 0 : at)));
     }
   }
 
@@ -237,30 +241,54 @@ class IptvPlayerScreen extends StatefulWidget {
   final String type, id, title;
   final String? seriesId;
   final bool epg;
-  const IptvPlayerScreen({super.key, required this.api, required this.type, required this.id, required this.title, this.seriesId, this.epg = false});
+  /// Chaînes de la liste d'où l'on vient (déjà chargées) et position de celle qui est lue : permet de zapper sans revenir à la liste.
+  final List<PlayerItem> channels;
+  final int index;
+  /// Remplace le lecteur vidéo (tests : le moteur natif n'existe pas dans un test Flutter). Reçoit le chargeur de sources et les actions de zapping.
+  @visibleForTesting
+  final Widget Function(BuildContext context, SourceLoader load, VoidCallback? onNext, VoidCallback? onPrevious)? playerBuilder;
+  const IptvPlayerScreen({super.key, required this.api, required this.type, required this.id, required this.title, this.seriesId, this.epg = false, this.channels = const [], this.index = 0, this.playerBuilder});
   @override
   State<IptvPlayerScreen> createState() => _IptvPlayerScreenState();
 }
 
 class _IptvPlayerScreenState extends State<IptvPlayerScreen> {
+  late int _i = widget.index;
+  PlayerItem? get _cur => widget.channels.isNotEmpty && _i >= 0 && _i < widget.channels.length ? widget.channels[_i] : null;
+  String get _id => _cur?.id ?? widget.id;
+  String get _title => _cur?.name ?? widget.title;
+  bool get _zap => widget.type == 'live' && widget.channels.length > 1;
+  bool get _hasNext => _zap && _i + 1 < widget.channels.length;
+  bool get _hasPrevious => _zap && _i > 0;
+  void _go(int d) { final n = _i + d; if (n >= 0 && n < widget.channels.length) setState(() => _i = n); }
+
   Future<List<PlayableSource>> _load() async {
-    final p = await widget.api.playerPlay(widget.type, widget.id, seriesId: widget.seriesId);
-    return [PlayableSource(id: '${widget.type}:${widget.id}', protocol: p.protocol, url: p.url, headers: p.headers)];
+    final id = _id; // la chaîne demandée au moment de l'ouverture (un zapping rapide ne mélange pas les flux)
+    final p = await widget.api.playerPlay(widget.type, id, seriesId: widget.seriesId);
+    return [PlayableSource(id: '${widget.type}:$id', protocol: p.protocol, url: p.url, headers: p.headers)];
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(widget.title, overflow: TextOverflow.ellipsis)),
+        appBar: AppBar(
+          title: Text(_title, overflow: TextOverflow.ellipsis),
+          actions: [
+            if (_zap) IconButton(tooltip: 'Chaîne précédente', icon: const Icon(Icons.skip_previous), onPressed: _hasPrevious ? () => _go(-1) : null),
+            if (_zap) IconButton(tooltip: 'Chaîne suivante', icon: const Icon(Icons.skip_next), onPressed: _hasNext ? () => _go(1) : null),
+          ],
+        ),
         body: ListView(children: [
           AspectRatio(
             aspectRatio: 16 / 9,
-            child: LivePlayer(
+            child: widget.playerBuilder?.call(context, _load, _hasNext ? () => _go(1) : null, _hasPrevious ? () => _go(-1) : null) ?? LivePlayer(
+              key: ValueKey('${widget.type}:$_id'), // une chaîne = un lecteur neuf : l'ancien est libéré avant l'ouverture du suivant
               load: _load, isLive: widget.type == 'live',
+              onNext: _hasNext ? () => _go(1) : null, onPrevious: _hasPrevious ? () => _go(-1) : null,
               errorBuilder: (context, e, retry) => Center(child: Padding(padding: const EdgeInsets.all(16), child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text('$e', textAlign: TextAlign.center), const SizedBox(height: 8), OutlinedButton(onPressed: retry, child: const Text('Réessayer'))]))),
             ),
           ),
-          if (widget.epg) _Epg(api: widget.api, streamId: widget.id),
+          if (widget.epg) _Epg(key: ValueKey('epg:$_id'), api: widget.api, streamId: _id),
         ]),
       );
 }
@@ -268,8 +296,10 @@ class _IptvPlayerScreenState extends State<IptvPlayerScreen> {
 class _Epg extends StatelessWidget {
   final ApiClient api;
   final String streamId;
-  const _Epg({required this.api, required this.streamId});
+  const _Epg({super.key, required this.api, required this.streamId});
   String _t(DateTime? d) => d == null ? '' : '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  /// Programme en cours : seulement si le début ET la fin sont connus (jamais déduit).
+  bool _onAir(EpgProgram p) { final n = DateTime.now(); return p.start != null && p.end != null && !p.start!.isAfter(n) && p.end!.isAfter(n); }
   @override
   Widget build(BuildContext context) => FutureBuilder<List<EpgProgram>>(
         future: api.playerEpg(streamId),
@@ -279,7 +309,7 @@ class _Epg extends StatelessWidget {
           if (l.isEmpty) return const Padding(padding: EdgeInsets.all(16), child: Text('Programme TV : non disponible', style: TextStyle(color: AppColors.muted)));
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Programme', style: TextStyle(fontWeight: FontWeight.w700))),
-            for (final p in l) ListTile(dense: true, title: Text(p.title), subtitle: Text('${_t(p.start)} – ${_t(p.end)}'), ),
+            for (final p in l) ListTile(dense: true, title: Text(p.title), subtitle: Text('${_onAir(p) ? 'En cours · ' : ''}${_t(p.start)} – ${_t(p.end)}'), ),
           ]);
         },
       );

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -21,12 +22,15 @@ class DesktopLivePlayer extends StatefulWidget {
   final LoadErrorBuilder? errorBuilder;
   final bool isLive;
   final bool autoPlay;
-  const DesktopLivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true});
+  /// Zapping : chaîne suivante / précédente (touches Page↑/Page↓ ou Chaîne +/− de la télécommande). Null = pas de zapping.
+  final VoidCallback? onNext, onPrevious;
+  const DesktopLivePlayer({super.key, required this.load, this.onError, this.errorBuilder, this.isLive = true, this.autoPlay = true, this.onNext, this.onPrevious});
   @override
   State<DesktopLivePlayer> createState() => _DesktopLivePlayerState();
 }
 
-class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
+class _DesktopLivePlayerState extends State<DesktopLivePlayer> with WidgetsBindingObserver {
+  bool _suspended = false;
   static const _openTimeout = Duration(seconds: 40); // un fournisseur lent (≈2 s par requête relayée) ne doit pas être pris pour une panne
   Player? _player;
   VideoController? _video;
@@ -39,10 +43,23 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
   int _index = 0, _gen = 0;
 
   @override
-  void initState() { super.initState(); _boot(); }
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); _boot(); }
 
   @override
-  void dispose() { _gen++; _release(); super.dispose(); }
+  void dispose() { WidgetsBinding.instance.removeObserver(this); _gen++; _release(); super.dispose(); }
+
+  /// Application en arrière-plan : un direct libère sa connexion au fournisseur (et la limite de connexions de la ligne) puis repart au retour ;
+  /// un film se met seulement en pause (la position est conservée).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      if (_player == null || _suspended) return;
+      if (widget.isLive) { _suspended = true; _gen++; _release(); if (mounted) setState(() { _loading = true; }); } else { _player?.pause(); }
+    } else if (state == AppLifecycleState.resumed && _suspended) {
+      _suspended = false;
+      if (mounted) _boot();
+    }
+  }
 
   void _release() {
     _errSub?.cancel(); _errSub = null;
@@ -141,6 +158,84 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
         if (_status != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_status!, style: const TextStyle(color: AppColors.muted, fontSize: 12))),
       ]));
     }
-    return AspectRatio(aspectRatio: 16 / 9, child: Video(controller: _video!));
+    final p = _player!;
+    void volume(double d) => p.setVolume((p.state.volume + d).clamp(0.0, 100.0));
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.select): p.playOrPause,
+        const SingleActivator(LogicalKeyboardKey.enter): p.playOrPause,
+        const SingleActivator(LogicalKeyboardKey.space): p.playOrPause,
+        const SingleActivator(LogicalKeyboardKey.arrowUp): () => volume(10),
+        const SingleActivator(LogicalKeyboardKey.arrowDown): () => volume(-10),
+        if (widget.onNext != null) ...{
+          const SingleActivator(LogicalKeyboardKey.pageDown): widget.onNext!,
+          const SingleActivator(LogicalKeyboardKey.channelDown): widget.onNext!,
+        },
+        if (widget.onPrevious != null) ...{
+          const SingleActivator(LogicalKeyboardKey.pageUp): widget.onPrevious!,
+          const SingleActivator(LogicalKeyboardKey.channelUp): widget.onPrevious!,
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: Stack(fit: StackFit.expand, children: [
+            Video(controller: _video!),
+            Positioned(top: 6, right: 6, child: _Extras(player: p)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Informations et réglages du flux en cours : définition quand elle est connue, choix de la piste audio et des sous-titres quand le flux en propose.
+/// (Pas de choix manuel de la qualité : le moteur choisit seul la variante HLS ; seule la définition reçue est affichée.)
+class _Extras extends StatelessWidget {
+  final Player player;
+  const _Extras({required this.player});
+
+  static String _name(String? title, String? language, String id, int n) {
+    final t = (title ?? '').trim(), l = (language ?? '').trim();
+    if (t.isNotEmpty && l.isNotEmpty && !t.toLowerCase().contains(l.toLowerCase())) return '$t ($l)';
+    return t.isNotEmpty ? t : (l.isNotEmpty ? l : 'Piste $n');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Tracks>(
+      stream: player.stream.tracks, initialData: player.state.tracks,
+      builder: (context, ts) {
+        final audio = [for (final a in ts.data?.audio ?? const <AudioTrack>[]) if (a.id != 'auto' && a.id != 'no') a];
+        final subs = [for (final s in ts.data?.subtitle ?? const <SubtitleTrack>[]) if (s.id != 'auto' && s.id != 'no') s];
+        return StreamBuilder<int?>(
+          stream: player.stream.height, initialData: player.state.height,
+          builder: (context, hs) {
+            final h = hs.data;
+            return Row(mainAxisSize: MainAxisSize.min, children: [
+              if (h != null && h > 0) Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(4)),
+                child: Text('${h}p', style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+              ),
+              if (audio.length > 1) PopupMenuButton<AudioTrack>(
+                tooltip: 'Piste audio', icon: const Icon(Icons.audiotrack, color: Colors.white, size: 20),
+                onSelected: player.setAudioTrack,
+                itemBuilder: (_) => [for (var i = 0; i < audio.length; i++) PopupMenuItem(value: audio[i], child: Text(_name(audio[i].title, audio[i].language, audio[i].id, i + 1)))],
+              ),
+              if (subs.isNotEmpty) PopupMenuButton<SubtitleTrack>(
+                tooltip: 'Sous-titres', icon: const Icon(Icons.subtitles, color: Colors.white, size: 20),
+                onSelected: player.setSubtitleTrack,
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: SubtitleTrack.no(), child: const Text('Désactivés')),
+                  for (var i = 0; i < subs.length; i++) PopupMenuItem(value: subs[i], child: Text(_name(subs[i].title, subs[i].language, subs[i].id, i + 1))),
+                ],
+              ),
+            ]);
+          },
+        );
+      },
+    );
   }
 }
