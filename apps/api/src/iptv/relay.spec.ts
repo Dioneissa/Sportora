@@ -125,6 +125,17 @@ describe('relais de lecture (faux fournisseur local)', () => {
     const second = fakeRes(); await ctl.play(tokenOf(link(svc, 's2')), asRes(second)); expect(second.code).toBe(200);
   });
 
+  it('diagnostic : refus du fournisseur → code HTTP ; serveur injoignable → code fermé, sans adresse ni identifiant', async () => {
+    const a = setup([goodRight], [src('s1', { url: url('/hls/broken.m3u8') })]);
+    const refused = fakeRes(); await a.ctl.play(tokenOf(link(a.svc, 's1')), asRes(refused));
+    expect(refused.code).toBe(502); expect(String(refused.body)).toMatch(/^provider_refused:\d{3}$/);
+    const closed = await new Promise<number>((ok) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => ok(p)); }); }); // port libre puis fermé
+    const b = setup([goodRight], [src('s1', { url: `http://127.0.0.1:${closed}/x.m3u8` })]);
+    const down = fakeRes(); await b.ctl.play(tokenOf(link(b.svc, 's1')), asRes(down));
+    expect(down.code).toBe(502); expect(String(down.body)).toBe('provider_error:connexion_refusee');
+    expect(String(down.body)).not.toMatch(/127\.0\.0\.1|x\.m3u8/);
+  });
+
   it('DASH : manifeste relayé, segments relatifs servis, traversée de chemin refusée', async () => {
     const { svc, ctl } = setup([goodRight], [src('d1', { protocol: 'dash', url: url('/dash/manifest.mpd') })]);
     const token = tokenOf(link(svc, 'd1', 'dash'));

@@ -31,6 +31,7 @@ bool protocolSupported(String protocol, {String? drm, bool isWeb = kIsWeb, Targe
   if (drm != null && drm.isNotEmpty) return false;
   switch (protocol) {
     case 'hls':
+    case 'progressive': // film / épisode : fichier MP4, MKV ou TS lu tel quel (l'API renvoie ce type pour la VOD)
       return true;
     case 'dash': // lecteur natif Android (ExoPlayer) seulement ; pas le web ni iOS avec le lecteur actuel
       return !isWeb && (platform ?? defaultTargetPlatform) == TargetPlatform.android;

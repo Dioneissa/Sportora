@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import '../services/diagnosis.dart';
 import '../services/failover.dart';
 import '../theme.dart';
 import 'live_player.dart' show SourceLoader, PlaybackErrorReporter, LoadErrorBuilder;
@@ -33,7 +34,8 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
   List<PlayableSource> _sources = const [];
   Object? _loadError;
   bool _loading = true, _gaveUp = false;
-  String? _refusal, _status;
+  Diagnosis? _diagnosis;
+  String? _status;
   int _index = 0, _gen = 0;
 
   @override
@@ -50,7 +52,7 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
   Future<void> _boot() async {
     final gen = ++_gen;
     _release();
-    setState(() { _loading = true; _loadError = null; _gaveUp = false; _refusal = null; _status = null; });
+    setState(() { _loading = true; _loadError = null; _gaveUp = false; _diagnosis = null; _status = null; });
     try {
       final s = await widget.load();
       if (!mounted || gen != _gen) return;
@@ -97,19 +99,17 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
     setState(() { _loading = false; _status = null; });
   }
 
-  Future<String?> _probeRefusal() async {
-    try {
-      final s = _index < _sources.length ? _sources[_index] : null;
-      if (s == null || s.protocol != 'hls') return null;
-      final r = await http.get(Uri.parse(s.url)).timeout(const Duration(seconds: 8));
-      return RegExp(r'^provider_refused:(\d{3})$').firstMatch(r.body.trim())?.group(1);
-    } catch (_) { return null; }
+  Future<Diagnosis?> _probe() {
+    final s = _index < _sources.length ? _sources[_index] : null;
+    if (s == null) return Future.value(null);
+    return probeDiagnosis(s.url, s.protocol, (uri, h) async { final r = await http.get(uri, headers: h); return (status: r.statusCode, body: r.body); });
   }
 
   Future<void> _giveUp(int gen) async {
     _release();
-    final refusal = await _probeRefusal();
-    if (mounted && gen == _gen) setState(() { _loading = false; _gaveUp = true; _refusal = refusal; });
+    final d = await _probe();
+    if (d != null) widget.onError?.call('diagnostic', d.code, _index < _sources.length ? _sources[_index].id : null);
+    if (mounted && gen == _gen) setState(() { _loading = false; _gaveUp = true; _diagnosis = d; });
   }
 
   Widget _box(Widget child) => AspectRatio(aspectRatio: 16 / 9, child: ColoredBox(color: Colors.black, child: Center(child: child)));
@@ -132,9 +132,7 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
       return b != null ? b(context, _loadError!, _boot) : _message('$_loadError');
     }
     if (_gaveUp) {
-      return _message(_refusal != null
-          ? 'Le fournisseur IPTV refuse la lecture de cette ligne (HTTP $_refusal). Contactez votre revendeur ; le reste de l’application fonctionne normalement.'
-          : 'Aucune source lisible pour le moment. Le reste de l’application fonctionne normalement.');
+      return _message(_diagnosis?.message ?? noDiagnosisMessage);
     }
     if (_loading || _video == null) {
       return _box(Column(mainAxisSize: MainAxisSize.min, children: [

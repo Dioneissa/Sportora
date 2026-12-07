@@ -75,7 +75,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
   const [bouqId, setBouqId] = useState('');
   const [to, setTo] = useState('');
   const [reason, setReason] = useState('');
-  const [line, setLine] = useState({ on: false, kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', ok: false });
+  const [line, setLine] = useState({ on: false, kind: 'xtream' as 'xtream' | 'm3u', server: '', username: '', password: '', url: '', ok: false, delivery: 'auto' });
 
   const load = useCallback(() => api<View & { history: Event[] }>(`/admin/devices/${id}`).then((d) => { setV(d); setMac(d.device.mac ?? ''); setName(d.device.name ?? ''); }).catch((e) => setMsg({ ok: false, text: e.message })), [id]);
   useEffect(() => { void load(); }, [load]);
@@ -89,7 +89,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
     let createdId: string | null = null;
     try {
       const created = await api<{ id: string }>('/admin/iptv-connections', { method: 'POST', body: {
-        name: `Ligne ${v?.device.activationCode ?? 'appareil'} · ${new Date().toLocaleDateString('fr-FR')}`, kind: line.kind, delivery: 'auto', confirmSourceAuthorized: line.ok,
+        name: `Ligne ${v?.device.activationCode ?? 'appareil'} · ${new Date().toLocaleDateString('fr-FR')}`, kind: line.kind, delivery: line.delivery, confirmSourceAuthorized: line.ok,
         ...(line.kind === 'xtream' ? { server: line.server, username: line.username, password: line.password } : { url: line.url }),
       } });
       createdId = created.id;
@@ -157,6 +157,7 @@ function Sheet({ id, conns, bouquets, onChanged }: { id: string; conns: Conn[]; 
                 <input placeholder="Mot de passe" type="password" autoComplete="new-password" value={line.password} onChange={(e) => setLine({ ...line, password: e.target.value })} />
               </>
             ) : <input placeholder="URL de la liste M3U" type="password" autoComplete="off" style={{ width: 380 }} value={line.url} onChange={(e) => setLine({ ...line, url: e.target.value })} />}</p>
+          <p><select value={line.delivery} title="Mode de livraison" onChange={(e) => setLine({ ...line, delivery: e.target.value })}><option value="auto">Segments directs si possible</option><option value="relay">Tout par le serveur</option><option value="direct">Direct chez le fournisseur (l&apos;app reçoit l&apos;URL de la ligne)</option></select></p>
           <p><label><input type="checkbox" checked={line.ok} onChange={(e) => setLine({ ...line, ok: e.target.checked })} /> Je confirme que cette ligne est autorisée</label></p>
           <p>
             <select value={bouqId} onChange={(e) => setBouqId(e.target.value)}><option value="">Tout le catalogue</option>

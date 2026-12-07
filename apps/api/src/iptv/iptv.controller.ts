@@ -2,6 +2,7 @@ import { Controller, Get, Headers, Logger, NotFoundException, Param, Res } from 
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
+import { DIAG_LABELS, diagnoseError, diagnoseStatus } from './diagnose.js';
 import { redact } from './redact.js';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
@@ -110,8 +111,12 @@ export class IptvController {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
     const t0 = Date.now();
-    try { up = await this.relay.fetchUpstream(url, range); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) { this.trace('amont injoignable', url, (e as Error)?.message?.slice(0, 80) ?? 'erreur'); res.status(502).end(); return; }
-    if (!up.res.ok && up.res.status !== 206) { this.trace(up.finalUrl === url ? 'amont refuse (1re demande)' : 'amont refuse (après redirection)', up.finalUrl, up.res.status); await up.res.body?.cancel(); if (up.res.status === 404) { res.status(404).end(); return; } res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_refused:${up.res.status}`); return; }
+    try { up = await this.relay.fetchUpstream(url, range); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) {
+      const d = diagnoseError(e); // code fermé seulement : le message d'origine peut contenir l'adresse du fournisseur
+      this.trace(`amont injoignable [${d}] ${DIAG_LABELS[d]}`, url, d);
+      res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;
+    }
+    if (!up.res.ok && up.res.status !== 206) { this.trace(`${up.finalUrl === url ? 'amont refuse (1re demande)' : 'amont refuse (après redirection)'} [${diagnoseStatus(up.res.status)}] ${DIAG_LABELS[diagnoseStatus(up.res.status)]}`, up.finalUrl, up.res.status); await up.res.body?.cancel(); if (up.res.status === 404) { res.status(404).end(); return; } res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_refused:${up.res.status}`); return; }
 
     const ctype = up.res.headers.get('content-type');
     const asText = /mpegurl|text\//i.test(ctype ?? '') || /\.m3u8?(\?|$)/i.test(up.finalUrl);

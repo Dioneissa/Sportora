@@ -61,6 +61,9 @@ void main() {
       expect(protocolSupported('dash', isWeb: false, platform: TargetPlatform.iOS), isFalse);
       expect(protocolSupported('hls', drm: 'widevine', isWeb: false), isFalse); // le DRM n'est jamais contourné
       expect(protocolSupported('external_link'), isFalse);
+      expect(protocolSupported('progressive', isWeb: false, platform: TargetPlatform.android), isTrue); // films et séries
+      expect(protocolSupported('progressive', isWeb: true), isTrue);
+      expect(protocolSupported('progressive', drm: 'widevine'), isFalse); // le DRM reste écarté
     });
   });
 
