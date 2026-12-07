@@ -75,12 +75,14 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
     setState(() { _loading = true; _status = _sources.length > 1 ? 'Source ${i + 1}/${_sources.length}…' : null; });
 
     final p = Player();
+    final vc = VideoController(p); // doit exister AVANT l'ouverture : sans lui le moteur ne produit aucune image
     final completer = Completer<bool>();
     final sub = p.stream.error.listen((e) { if (!completer.isCompleted) completer.complete(false); widget.onError?.call('playback', e, _sources[i].id); });
     final started = p.stream.width.listen((w) { if ((w ?? 0) > 0 && !completer.isCompleted) completer.complete(true); });
+    final playing = p.stream.playing.listen((v) { if (v && !completer.isCompleted) completer.complete(true); });
     await p.open(Media(_sources[i].url), play: widget.autoPlay);
     final ok = await completer.future.timeout(_openTimeout, onTimeout: () => false);
-    await started.cancel();
+    await started.cancel(); await playing.cancel();
     if (!mounted || gen != _gen) { await sub.cancel(); await p.dispose(); return; }
     if (!ok) {
       await sub.cancel(); await p.dispose();
@@ -89,7 +91,7 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer> {
       return;
     }
     _player = p;
-    _video = VideoController(p);
+    _video = vc;
     _errSub = p.stream.error.listen((_) { if (mounted && gen == _gen) unawaited(_open(_index + 1, gen)); });
     await sub.cancel();
     setState(() { _loading = false; _status = null; });
