@@ -60,7 +60,11 @@ class _AppShellState extends State<AppShell> {
       4 => ProfileScreen(api: widget.api),
       _ => HomeScreen(api: widget.api),
     };
-    return Scaffold(
+    // Retour de la télécommande : d'abord l'accueil, puis la sortie de l'application.
+    return PopScope(
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, _) { if (!didPop) setState(() => _tab = 0); },
+      child: Scaffold(
       body: body,
       bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
         AccessBanner(access: _access, onSubscribe: _subscribe),
@@ -77,6 +81,6 @@ class _AppShellState extends State<AppShell> {
         ],
       ),
       ]),
-    );
+    ));
   }
 }

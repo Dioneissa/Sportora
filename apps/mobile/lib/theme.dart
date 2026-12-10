@@ -28,7 +28,8 @@ TextStyle display(double size, {Color color = AppColors.text, double spacing = 0
       color: color,
     );
 
-ThemeData buildTheme() {
+/// [tv] : télévision pilotée à la télécommande → focus nettement visible.
+ThemeData buildTheme({bool tv = false}) {
   const scheme = ColorScheme.dark(
     primary: AppColors.accent,
     onPrimary: AppColors.onAccent,
@@ -39,6 +40,7 @@ ThemeData buildTheme() {
   );
   final base = ThemeData(useMaterial3: true, colorScheme: scheme, fontFamily: kBodyFont, fontFamilyFallback: const ['Roboto']);
   return base.copyWith(
+    focusColor: AppColors.accent.withValues(alpha: tv ? 0.32 : 0.16),
     scaffoldBackgroundColor: AppColors.bg,
     appBarTheme: AppBarTheme(
       backgroundColor: AppColors.bg,

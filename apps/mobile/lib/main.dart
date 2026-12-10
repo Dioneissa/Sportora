@@ -8,6 +8,7 @@ import 'device_session.dart';
 import 'screens/shell.dart';
 import 'services/api_client.dart';
 import 'theme.dart';
+import 'tv.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,19 +24,22 @@ Future<void> main() async {
   api.fingerprint = await loadHardwareFingerprint();
   final session = DeviceSession(api);
   session.start(); // enregistrement + synchronisation de l'appareil, sans bloquer le démarrage
-  runApp(SportoraApp(api: api, session: session));
+  runApp(SportoraApp(api: api, session: session, tv: await detectTelevision()));
 }
 
 class SportoraApp extends StatelessWidget {
   final ApiClient api;
   final DeviceSession? session;
-  const SportoraApp({super.key, required this.api, this.session});
+  /// Télévision pilotée à la télécommande : focus renforcé et texte un peu plus grand (lecture à distance).
+  final bool tv;
+  const SportoraApp({super.key, required this.api, this.session, this.tv = false});
 
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'Sportora',
         debugShowCheckedModeBanner: false,
-        theme: buildTheme(),
+        theme: buildTheme(tv: tv),
+        builder: tv ? (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.15)), child: child!) : null,
         home: AppShell(api: api, session: session),
       );
 }
