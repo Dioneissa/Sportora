@@ -10,7 +10,7 @@ import { XtreamError } from './xtream.js';
 
 type R = { headers: Record<string, string | string[] | undefined>; ip?: string; protocol?: string; get?: (h: string) => string | undefined };
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
-const typeQ = z.enum(['live', 'movie', 'series']);
+const typeQ = z.enum(['live', 'movie', 'series', 'unknown']);
 const itemsQ = z.object({ type: typeQ, category: z.string().max(200).optional(), q: z.string().trim().max(80).optional(), page: z.coerce.number().int().min(1).max(10_000).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(60) });
 const playBody = z.object({ type: z.enum(['live', 'movie', 'episode']), id: z.string().regex(/^[A-Za-z0-9_-]{1,40}$/), seriesId: z.string().regex(/^\d{1,12}$/).optional() })
   .refine((b) => b.type !== 'episode' || !!b.seriesId, 'seriesId requis pour un épisode');

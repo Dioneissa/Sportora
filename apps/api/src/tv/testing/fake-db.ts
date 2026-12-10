@@ -43,7 +43,7 @@ class Query implements PromiseLike<Result> {
     if (this.op === 'insert') {
       const rows: Row[] = [];
       for (const p of this.payload) {
-        const row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...(this.db.defaults[this.table]?.() ?? {}), ...p };
+        const row: Row = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...(this.db.defaults[this.table]?.() ?? {}), ...p };
         const dup = this.violates(t, row) ?? (PK[this.table] && t.some((r) => PK[this.table]!.every((k) => r[k] === row[k])) ? 'pk' : null);
         if (dup) return { data: null, error: { message: `duplicate key (${this.table}: ${dup})` } };
         t.push(row); rows.push(row);

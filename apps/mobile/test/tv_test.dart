@@ -87,6 +87,13 @@ void main() {
       final api = ApiClient(baseUrl: 'http://x/v1', client: MockClient((r) async => _json({'reason': 'territory', 'message': "Cette chaîne n'est pas disponible dans votre pays.", 'statusCode': 403}, 403)));
       await expectLater(api.tvPlay('a'), throwsA(isA<ApiException>().having((e) => e.reason, 'reason', 'territory').having((e) => e.status, 'status', 403)));
     });
+    test('le signalement mobile envoie le code et jamais le message brut du moteur', () async {
+      http.Request? sent;
+      final api = ApiClient(baseUrl: 'http://x/v1', client: MockClient((r) async { sent = r; return _json({'ok': true}); }));
+      await api.tvReportError(channelId: 'c1', sourceId: 's1', code: 'playback');
+      expect(sent!.url.path, '/v1/tv/playback-errors');
+      expect(jsonDecode(sent!.body), {'channelId': 'c1', 'sourceId': 's1', 'code': 'playback'});
+    });
     test('la requête de catalogue envoie recherche et filtres', () async {
       late Uri seen;
       final api = ApiClient(baseUrl: 'http://x/v1', client: MockClient((r) async { seen = r.url; return _json([]); }));

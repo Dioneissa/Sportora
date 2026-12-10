@@ -12,7 +12,7 @@ import 'package:sportora/theme.dart';
 
 http.Response _json(Object body) => http.Response.bytes(utf8.encode(jsonEncode(body)), 200, headers: {'content-type': 'application/json; charset=utf-8'});
 
-final _row = (int rank, String name, int pts) => {
+Map<String, Object?> _row(int rank, String name, int pts) => {
       'rank': rank, 'teamName': name, 'teamLogo': null, 'played': 13, 'won': 9, 'drawn': 3, 'lost': 1,
       'goalsFor': 20, 'goalsAgainst': 8, 'goalDiff': 12, 'points': pts, 'zone': {'label': 'Champions League', 'color': '81D6AC'},
     };

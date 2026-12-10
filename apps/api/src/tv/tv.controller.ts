@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import { z } from 'zod';
+import { DIAG_CODES } from '../iptv/diagnose.js';
 import { Public } from '../auth/roles.js';
 import type { AuthUser } from '../auth/auth.guard.js';
 import { AccessService } from '../access/access.service.js';
@@ -19,9 +20,10 @@ const listQuery = z.object({
   favorites: z.enum(['0', '1']).optional(),
 });
 const playBody = z.object({ matchId: z.uuid().optional() }).default({});
-const errorBody = z.object({
+const playbackErrorCodes = [...DIAG_CODES, 'playback', 'stall', 'unsupported', 'diagnostic'] as const;
+export const playbackErrorBody = z.object({
   channelId: z.uuid().optional(), sourceId: z.uuid().optional(), matchId: z.uuid().optional(),
-  code: z.string().regex(/^[a-z0-9:_-]{1,60}$/i), message: z.string().max(300).optional(), platform: z.string().max(40).optional(),
+  code: z.enum(playbackErrorCodes), message: z.string().max(300).optional(), platform: z.string().max(40).optional(),
 });
 
 /**
@@ -75,7 +77,7 @@ export class TvController {
   /** Erreur de lecture signalée par le lecteur (réseau, décodage…). Texte expurgé et borné ; aucune URL conservée. */
   @Public() @Post('playback-errors')
   async report(@Body() raw: unknown, @Req() req: R) {
-    const p = errorBody.safeParse(raw); if (!p.success) throw new BadRequestException('Paramètres invalides');
+    const p = playbackErrorBody.safeParse(raw); if (!p.success) throw new BadRequestException('Paramètres invalides');
     await this.tv.logError(await this.viewer(req), { ...p.data, code: `client:${p.data.code}`.slice(0, 60) });
     return { ok: true };
   }

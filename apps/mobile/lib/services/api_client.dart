@@ -157,9 +157,10 @@ class ApiClient {
       ((await _get('/tv/history')) as List).map((e) => TvChannel.fromJson(Map<String, dynamic>.from(e as Map))).toList();
 
   /// Signale une erreur de lecture (best effort : un échec du signalement ne gêne jamais la lecture).
-  Future<void> tvReportError({String? channelId, String? sourceId, String? matchId, required String code, String? message}) async {
+  Future<void> tvReportError({String? channelId, String? sourceId, String? matchId, required String code}) async {
     try {
-      await _send('POST', '/tv/playback-errors', null, {'channelId': ?channelId, 'sourceId': ?sourceId, 'matchId': ?matchId, 'code': code, if (message != null) 'message': message.length > 300 ? message.substring(0, 300) : message});
+      // Un texte natif peut contenir l'URL signée de lecture. Le code fermé suffit au signalement mobile.
+      await _send('POST', '/tv/playback-errors', null, {'channelId': ?channelId, 'sourceId': ?sourceId, 'matchId': ?matchId, 'code': code});
     } catch (_) {}
   }
 

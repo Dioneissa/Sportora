@@ -86,6 +86,10 @@ export function canGoDirect(abs: string, secrets: string[], allowCleartext: bool
   if (u.protocol === 'http:' && !allowCleartext) return false;
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
   if (/\.m3u8?(\?|$)/i.test(u.pathname + u.search)) return false;
-  const flat = decodeURIComponent(abs.replace(/%(?![0-9a-f]{2})/gi, '%25'));
+  // Une query ou un fragment peut porter un jeton à nom non standard. Par prudence,
+  // ces URL restent au relais au lieu d'être publiées dans la playlist réécrite.
+  if (u.search || u.hash) return false;
+  let flat: string;
+  try { flat = decodeURIComponent(abs.replace(/%(?![0-9a-f]{2})/gi, '%25')); } catch { return false; }
   return !secrets.some((s) => s.length >= 3 && (abs.includes(s) || flat.includes(s) || abs.includes(encodeURIComponent(s))));
 }

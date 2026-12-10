@@ -12,8 +12,8 @@ describe('profil de source — validation', () => {
     expect(sanitizeProfile(undefined)).toBeNull();
     expect(sanitizeProfile({})).toBeNull();
     expect(sanitizeProfile({ userAgent: '  ', referer: '' })).toBeNull();
-    expect(sanitizeProfile({ userAgent: 'MonLecteur/1.0', referer: 'https://portail.exemple/', headers: { 'Accept-Language': 'fr', Origin: 'https://portail.exemple' }, maxConcurrent: 2 }))
-      .toEqual({ userAgent: 'MonLecteur/1.0', referer: 'https://portail.exemple/', headers: { 'Accept-Language': 'fr', Origin: 'https://portail.exemple' }, maxConcurrent: 2 });
+    expect(sanitizeProfile({ userAgent: 'MonLecteur/1.0', referer: 'https://portail.exemple/', headers: { 'Accept-Language': 'fr', Origin: 'https://portail.exemple' }, allowedOrigins: ['https://cdn.exemple/'], maxConcurrent: 2 }))
+      .toEqual({ userAgent: 'MonLecteur/1.0', referer: 'https://portail.exemple/', headers: { 'Accept-Language': 'fr', Origin: 'https://portail.exemple' }, allowedOrigins: ['https://cdn.exemple'], maxConcurrent: 2 });
   });
   it('refuse l\'injection d\'en-têtes, les en-têtes non modifiables et les valeurs hors limites', () => {
     expect(() => sanitizeProfile({ userAgent: 'x\r\nX-Evil: 1' })).toThrow(ProfileError);
@@ -27,6 +27,9 @@ describe('profil de source — validation', () => {
     expect(() => sanitizeProfile({ maxConcurrent: 21 })).toThrow(ProfileError);
     expect(() => sanitizeProfile({ maxConcurrent: 1.5 })).toThrow(ProfileError);
     expect(() => sanitizeProfile({ headers: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`X-H${i}`, 'v'])) })).toThrow(/10 en-têtes/);
+    expect(() => sanitizeProfile({ allowedOrigins: ['https://cdn.test/path'] })).toThrow(/origine http\(s\) exacte/);
+    expect(() => sanitizeProfile({ allowedOrigins: ['https://user:pass@cdn.test'] })).toThrow(/origine http\(s\) exacte/);
+    expect(() => sanitizeProfile({ allowedOrigins: Array.from({ length: 11 }, (_, i) => `https://cdn${i}.test`) })).toThrow(/10 origines/);
     expect(() => sanitizeProfile('texte')).toThrow(ProfileError);
   });
   it('fusion : l\'option propre à une chaîne l\'emporte, les en-têtes se complètent', () => {
@@ -39,12 +42,14 @@ describe('profil de source — validation', () => {
     expect(JSON.stringify(publicHeaders(p))).not.toContain('SECRET');
     expect(publicHeaders(null)).toEqual({});
   });
-  it('en-têtes d\'une requête : défaut inchangé sans profil ; Cookie/Authorization seulement vers l\'origine du fournisseur', () => {
+  it('en-têtes fournisseur limités à l’origine initiale ou à un CDN explicitement autorisé', () => {
     expect(headersFor(null, 'http://a.test/x', 'http://a.test')).toEqual({ 'User-Agent': DEFAULT_USER_AGENT });
-    const p = sanitizeProfile({ referer: 'https://r/', headers: { Cookie: 'c=1', 'X-Token': 't' } })!;
-    expect(headersFor(p, 'http://a.test/x', 'http://a.test', 'bytes=0-9')).toEqual({ 'User-Agent': DEFAULT_USER_AGENT, Referer: 'https://r/', Cookie: 'c=1', 'X-Token': 't', Range: 'bytes=0-9' });
+    const p = sanitizeProfile({ referer: 'https://r/', headers: { Cookie: 'c=1', Authorization: 'Bearer a', 'X-Token': 't', 'X-Api-Key': 'k', 'X-Region': 'FR' } })!;
+    expect(headersFor(p, 'http://a.test/x', 'http://a.test', 'bytes=0-9')).toEqual({ 'User-Agent': DEFAULT_USER_AGENT, Referer: 'https://r/', Cookie: 'c=1', Authorization: 'Bearer a', 'X-Token': 't', 'X-Api-Key': 'k', 'X-Region': 'FR', Range: 'bytes=0-9' });
     const cross = headersFor(p, 'http://cdn.autre/x', 'http://a.test');
-    expect(cross.Cookie).toBeUndefined(); expect(cross['X-Token']).toBe('t');
+    expect(cross).toEqual({ 'User-Agent': DEFAULT_USER_AGENT });
+    const allowed = sanitizeProfile({ ...p, allowedOrigins: ['http://cdn.autre'] })!;
+    expect(headersFor(allowed, 'http://cdn.autre/x', 'http://a.test')).toEqual({ 'User-Agent': DEFAULT_USER_AGENT, Referer: 'https://r/', Cookie: 'c=1', Authorization: 'Bearer a', 'X-Token': 't', 'X-Api-Key': 'k', 'X-Region': 'FR' });
   });
 });
 
@@ -97,11 +102,12 @@ describe('profil de source — requêtes réelles vers un faux fournisseur', () 
   const seen: { path: string; headers: IncomingHttpHeaders }[] = [];
   let a: Server, b: Server, pa = 0, pb = 0;
   beforeAll(async () => {
-    b = createServer((req, res) => { seen.push({ path: `B${req.url}`, headers: req.headers }); res.writeHead(200).end('ok'); });
+    b = createServer((req, res) => { seen.push({ path: `B${req.url}`, headers: req.headers }); if (req.url === '/hop') { res.writeHead(302, { location: '/final' }).end(); return; } res.writeHead(200).end('ok'); });
     await new Promise<void>((r) => b.listen(0, '127.0.0.1', r)); pb = (b.address() as AddressInfo).port;
     a = createServer((req, res) => {
       seen.push({ path: `A${req.url}`, headers: req.headers });
       if (req.url === '/redir') { res.writeHead(302, { location: `http://127.0.0.1:${pb}/final` }).end(); return; }
+      if (req.url === '/redir2') { res.writeHead(302, { location: `http://127.0.0.1:${pb}/hop` }).end(); return; }
       res.writeHead(200).end('ok');
     });
     await new Promise<void>((r) => a.listen(0, '127.0.0.1', r)); pa = (a.address() as AddressInfo).port;
@@ -116,13 +122,31 @@ describe('profil de source — requêtes réelles vers un faux fournisseur', () 
     expect(seen[0]!.headers.referer).toBeUndefined();
     expect(seen[0]!.headers.cookie).toBeUndefined();
   });
-  it('avec profil : User-Agent, Referer et en-têtes arrivent chez le fournisseur ; le Cookie ne suit pas la redirection vers une autre origine', async () => {
+  it('avec profil : les en-têtes sensibles, y compris Authorization et X-Region, ne suivent pas une redirection inter-origine', async () => {
     seen.length = 0;
-    const profile = sanitizeProfile({ userAgent: 'Agent/9', referer: 'https://portail.test/', headers: { Cookie: 'sess=abc', 'X-Token': 'tok' } });
+    const profile = sanitizeProfile({ userAgent: 'Agent/9', referer: 'https://portail.test/', headers: { Cookie: 'sess=abc', Authorization: 'Bearer auth-secret', 'X-Token': 'tok', 'X-Api-Key': 'api-secret', 'X-Region': 'FR' } });
     await svc().fetchUpstream(`http://127.0.0.1:${pa}/redir`, 'bytes=0-1', { profile, key: 'c1' });
     const first = seen.find((s) => s.path === 'A/redir')!.headers, last = seen.find((s) => s.path === 'B/final')!.headers;
-    expect(first['user-agent']).toBe('Agent/9'); expect(first.referer).toBe('https://portail.test/'); expect(first.cookie).toBe('sess=abc'); expect(first['x-token']).toBe('tok'); expect(first.range).toBe('bytes=0-1');
-    expect(last['user-agent']).toBe('Agent/9'); expect(last.referer).toBe('https://portail.test/'); expect(last['x-token']).toBe('tok');
-    expect(last.cookie).toBeUndefined(); // jamais envoyé à une autre origine
+    expect(first['user-agent']).toBe('Agent/9'); expect(first.referer).toBe('https://portail.test/'); expect(first.cookie).toBe('sess=abc'); expect(first.authorization).toBe('Bearer auth-secret'); expect(first['x-token']).toBe('tok'); expect(first['x-api-key']).toBe('api-secret'); expect(first['x-region']).toBe('FR'); expect(first.range).toBe('bytes=0-1');
+    expect(last['user-agent']).toBe(DEFAULT_USER_AGENT); expect(last.referer).toBeUndefined();
+    for (const h of ['cookie', 'authorization', 'x-token', 'x-api-key', 'x-region']) expect(last[h]).toBeUndefined();
+    expect(JSON.stringify(last)).not.toContain('auth-secret'); expect(JSON.stringify(last)).not.toContain('api-secret');
+  });
+  it('suit plusieurs redirections tout en conservant la frontière de l’origine initiale', async () => {
+    seen.length = 0;
+    const profile = sanitizeProfile({ headers: { Authorization: 'Bearer auth-secret', Cookie: 'sess=abc', 'X-Token': 'tok', 'X-Api-Key': 'api-secret', 'X-Region': 'FR' } });
+    await svc().fetchUpstream(`http://127.0.0.1:${pa}/redir2`, undefined, { profile, key: 'c1' });
+    expect(seen.map((s) => s.path)).toEqual(['A/redir2', 'B/hop', 'B/final']);
+    for (const hop of seen.slice(1)) for (const h of ['authorization', 'cookie', 'x-token', 'x-api-key', 'x-region']) expect(hop.headers[h]).toBeUndefined();
+    for (const hop of seen.slice(1)) expect(hop.headers.referer).toBeUndefined();
+  });
+  it('une redirection vers un CDN explicitement autorisé peut recevoir le profil', async () => {
+    seen.length = 0;
+    const cdnOrigin = `http://127.0.0.1:${pb}`;
+    const profile = sanitizeProfile({ referer: 'https://portail.test/', allowedOrigins: [cdnOrigin], headers: { Authorization: 'Bearer auth-secret', Cookie: 'sess=abc', 'X-Token': 'tok' } });
+    await svc().fetchUpstream(`http://127.0.0.1:${pa}/redir`, undefined, { profile, key: 'cdn', sourceOrigin: `http://127.0.0.1:${pa}` });
+    const first = seen.find((s) => s.path === 'A/redir')!.headers, cdn = seen.find((s) => s.path === 'B/final')!.headers;
+    expect(first.authorization).toBe('Bearer auth-secret'); expect(first.referer).toBe('https://portail.test/');
+    expect(cdn.authorization).toBe('Bearer auth-secret'); expect(cdn.cookie).toBe('sess=abc'); expect(cdn['x-token']).toBe('tok'); expect(cdn.referer).toBe('https://portail.test/');
   });
 });

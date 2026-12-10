@@ -76,7 +76,8 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
             key: ValueKey(_epoch),
             load: _load,
             errorBuilder: _refused,
-            onError: (code, message, sourceId) => widget.api.tvReportError(channelId: widget.channelId, sourceId: sourceId, matchId: widget.matchId, code: code, message: message),
+            // Les messages bruts du moteur peuvent inclure l'URL de lecture et son jeton ; le code suffit au diagnostic.
+            onError: (code, _, sourceId) => widget.api.tvReportError(channelId: widget.channelId, sourceId: sourceId, matchId: widget.matchId, code: code),
           ),
           for (final url in _links)
             Padding(

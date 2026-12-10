@@ -85,7 +85,7 @@ export class ConnectionsService {
         if (!/^\s*#EXTM3U/i.test(text)) return { ok: false, message: `Le fournisseur n'a pas renvoyé une playlist M3U (réponse de ${text.length} caractères)` };
       }
       const r = parseM3u(text, (u) => u.slice(-8));
-      return r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, ignored: r.skipped } }
+      return r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, unknown: r.entries.filter((e) => e.type === 'unknown').length, ignored: r.skipped } }
         : { ok: false, message: 'Playlist vide ou illisible' };
     } catch (e) {
       return { ok: false, message: redact(e instanceof XtreamError ? e.message : 'Serveur injoignable ou adresse refusée') };
@@ -187,7 +187,7 @@ export class ConnectionsService {
       } else {
         const text = 'content' in c.secrets ? c.secrets.content : await (await this.fetcherFor(c.secrets.profile, id)(c.secrets.url)).text();
         const r = parseM3u(text, (u) => u.slice(-8));
-        out = r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, ignored: r.skipped } }
+        out = r.entries.length > 0 ? { ok: true, message: 'Playlist M3U lue', details: { items: r.entries.length, live: r.entries.filter((e) => e.type === 'live').length, movies: r.entries.filter((e) => e.type === 'movie').length, series: r.entries.filter((e) => e.type === 'series').length, unknown: r.entries.filter((e) => e.type === 'unknown').length, ignored: r.skipped } }
           : { ok: false, message: 'Playlist vide ou illisible' };
       }
     } catch (e) {

@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, Logger, NotFoundException, Param, Res } from '@nestjs/common';
+import { Controller, Get, Headers, Logger, NotFoundException, Param, Query, Res } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
@@ -10,9 +10,185 @@ import { canGoDirect, looksLikePlaylist, rewritePlaylist } from './relay.js';
 import type { SourceProfile } from './source-profile.js';
 import type { PlaybackClaims } from './playback-token.js';
 
-interface RelayCtx { direct: boolean; secrets: string[]; profile: SourceProfile | null; key?: string }
+interface RelayCtx { direct: boolean; secrets: string[]; profile: SourceProfile | null; key?: string; sourceOrigin: string }
 const PLAYLIST_TYPE = 'application/vnd.apple.mpegurl';
 const MAX_PLAYLIST_BYTES = 2_000_000;
+const INVALID_XML_ENTITY = /&(?!#(?:x[\da-f]+|\d+);|(?:amp|lt|gt|apos|quot);)/i;
+
+function decodeXmlEntities(value: string): string | null {
+  if (INVALID_XML_ENTITY.test(value)) return null;
+  let invalid = false;
+  const decoded = value.replace(/&#(x[\da-f]+|\d+);/gi, (_entity, code: string) => {
+    try {
+      const point = code[0]!.toLowerCase() === 'x' ? Number.parseInt(code.slice(1), 16) : Number.parseInt(code, 10);
+      if (point < 0 || point > 0x10ffff) { invalid = true; return ''; }
+      return String.fromCodePoint(point);
+    } catch { invalid = true; return ''; }
+  }).replace(/&(amp|lt|gt|apos|quot);/gi, (_entity, name: string) => ({ amp: '&', lt: '<', gt: '>', apos: "'", quot: '"' })[name.toLowerCase()]!);
+  return invalid ? null : decoded;
+}
+
+/** Décodage XML selon le BOM ou la déclaration (puis normalisation UTF-8 pour la réponse HTTP). */
+function decodeDashXml(bytes: Uint8Array): string {
+  let encoding = 'utf-8';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le';
+  else if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be';
+  else if (bytes[0] === 0x3c && bytes[1] === 0x00) encoding = 'utf-16le';
+  else if (bytes[0] === 0x00 && bytes[1] === 0x3c) encoding = 'utf-16be';
+  else {
+    const prefix = String.fromCharCode(...bytes.subarray(0, Math.min(bytes.length, 256)));
+    const declaration = /<\?xml\b[^?]*\bencoding\s*=\s*(['"])([^'"]+)\1/i.exec(prefix);
+    if (declaration?.[2]) encoding = declaration[2];
+  }
+  let text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  if (!/^utf-?8$/i.test(encoding)) text = text.replace(/(<\?xml\b[^?]*\bencoding\s*=\s*)(['"])[^'"]+\2/i, '$1"UTF-8"');
+  return text;
+}
+
+/** Vérification structurelle minimale sans résolution d'entités XML ni accès réseau. */
+function isWellFormedMpd(text: string): boolean {
+  const stack: string[] = [];
+  let roots = 0;
+  let rootName = '';
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '<') {
+      const next = text.indexOf('<', i);
+      const end = next < 0 ? text.length : next;
+      const body = text.slice(i, end);
+      if ((stack.length === 0 && body.trim()) || INVALID_XML_ENTITY.test(body)) return false;
+      i = end;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) { const end = text.indexOf('-->', i + 4); if (end < 0 || text.slice(i + 4, end).includes('--')) return false; i = end + 3; continue; }
+    if (text.startsWith('<![CDATA[', i)) { const end = text.indexOf(']]>', i + 9); if (end < 0 || stack.length === 0) return false; i = end + 3; continue; }
+    if (text.startsWith('<?', i)) { const end = text.indexOf('?>', i + 2); if (end < 0) return false; i = end + 2; continue; }
+    if (/^<!DOCTYPE\b/i.test(text.slice(i, i + 10)) || text.startsWith('<!', i)) return false;
+    let end = i + 1; let quote = '';
+    for (; end < text.length; end++) {
+      const c = text[end]!;
+      if (quote) { if (c === quote) quote = ''; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') break;
+    }
+    if (end >= text.length || quote) return false;
+    const tag = text.slice(i, end + 1);
+    const close = /^<\/([A-Za-z_][\w:.-]*)\s*>$/.exec(tag);
+    if (close) { if (stack.pop() !== close[1]) return false; }
+    else {
+      const open = /^<([A-Za-z_][\w:.-]*)([\s\S]*)>$/.exec(tag);
+      if (!open) return false;
+      let attrs = open[2]!.trim(); const selfClosing = attrs.endsWith('/');
+      if (selfClosing) attrs = attrs.slice(0, -1).trimEnd();
+      const names = new Set<string>();
+      while (attrs) {
+        const attr = /^([A-Za-z_][\w:.-]*)\s*=\s*(["'])/.exec(attrs);
+        if (!attr || names.has(attr[1]!)) return false;
+        names.add(attr[1]!);
+        const quoteAt = attr[0].length - 1; const valueEnd = attrs.indexOf(attr[2]!, quoteAt + 1);
+        const value = attrs.slice(quoteAt + 1, valueEnd);
+        if (valueEnd < 0 || value.includes('<') || INVALID_XML_ENTITY.test(value)) return false;
+        const rest = attrs.slice(valueEnd + 1);
+        if (rest && !/^\s/.test(rest)) return false;
+        attrs = rest.trimStart();
+      }
+      if (stack.length === 0) { roots++; rootName = open[1]!; }
+      if (!selfClosing) stack.push(open[1]!);
+    }
+    i = end + 1;
+  }
+  return roots === 1 && stack.length === 0 && rootName.split(':').at(-1) === 'MPD';
+}
+
+/** Détecte aussi les BaseURL absolues encodées en entités ou en CDATA. */
+function hasAbsoluteBaseUrl(text: string): boolean {
+  const tags = /<((?:[\w.-]+:)?BaseURL)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+  for (const match of text.matchAll(tags)) {
+    let value = match[2]!.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    if (value.includes('<')) return true;
+    const decoded = decodeXmlEntities(value);
+    if (decoded === null || /^\s*(?:https?:)?\/\//i.test(decoded)) return true;
+  }
+  return false;
+}
+
+/** Les URI média absolues sortiraient du relais comme les BaseURL absolues : les refuser plutôt que divulguer l'URL amont. */
+function hasAbsoluteDashResource(text: string): boolean {
+  const xml = text.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+  const attrs = /\b(?:media|initialization|index|bitstreamSwitching|sourceURL)\s*=\s*(['"])(.*?)\1/gi;
+  for (const match of xml.matchAll(attrs)) {
+    const decoded = decodeXmlEntities(match[2]!);
+    if (decoded === null || /^\s*(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(decoded)) return true;
+  }
+  return false;
+}
+
+/** Les URI statiques avec secrets sont relayées sous forme de blobs chiffrés; les templates secrets non résolubles sont refusés. */
+function protectSensitiveDashResources(text: string, manifestUrl: string, token: string, sid: string, encrypt: (url: string, sid: string) => string): string | null {
+  const baseTags = [...text.matchAll(/<((?:[\w.-]+:)?BaseURL)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi)];
+  const bases = baseTags.map((m) => decodeXmlEntities(m[2]!.replace(/<!--[\s\S]*?-->/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim()));
+  if (bases.some((b) => b === null)) return null;
+  const sensitiveBaseIndex = bases.findIndex((b) => {
+    if (b === null || redact(b) !== b) return true;
+    try { const u = new URL(b, manifestUrl); return !!u.search || !!u.hash; } catch { return true; }
+  });
+  if (sensitiveBaseIndex >= 0 && bases.length !== 1) return null;
+  const attribute = /(\b(?:media|initialization|index|bitstreamSwitching|sourceURL)\s*=\s*)(['"])(.*?)\2/gi;
+  let failed = false;
+  const root = bases.length === 1 ? new URL(bases[0]!, manifestUrl).href : new URL('.', manifestUrl).href;
+  let rewritten = text.replace(attribute, (whole, prefix: string, quote: string, raw: string) => {
+    const value = decodeXmlEntities(raw);
+    if (value === null) return whole;
+    let original: URL;
+    try { original = new URL(value, root); } catch { failed = true; return whole; }
+    if (redact(value) === value && !original.search && !original.hash) return whole;
+    if (bases.length > 1) { failed = true; return whole; }
+    if (value.includes('$')) {
+      const variables: string[] = [];
+      const template = value.replace(/\$(Number|Time|RepresentationID|Bandwidth)(%0\d+d)?\$/g, (_match, name: string, format: string | undefined) => {
+        const index = variables.length;
+        variables.push(`v${index}=$${name}${format ?? ''}$`);
+        return `__SPORTORA_DASH_VAR_${index}_${name}__`;
+      });
+      if (variables.length === 0 || /\$(?!\$)[A-Za-z][^$]*\$/.test(template)) { failed = true; return whole; }
+      let target: URL;
+      try { target = new URL(template, root); } catch { failed = true; return whole; }
+      for (const [name, item] of new URL(root).searchParams) if (!target.searchParams.has(name)) target.searchParams.append(name, item);
+      for (const [name, item] of new URL(manifestUrl).searchParams) if (!target.searchParams.has(name)) target.searchParams.append(name, item);
+      const blob = encrypt(target.href, sid);
+      const route = `/v1/iptv/dashtemplate/${token}/${blob}?${variables.join('&')}`.replace(/&/g, '&amp;');
+      return `${prefix}${quote}${route}${quote}`;
+    }
+    let target: URL;
+    try { target = new URL(value, root); } catch { failed = true; return whole; }
+    for (const [name, item] of new URL(root).searchParams) if (!target.searchParams.has(name)) target.searchParams.append(name, item);
+    for (const [name, item] of new URL(manifestUrl).searchParams) if (!target.searchParams.has(name)) target.searchParams.append(name, item);
+    const blob = encrypt(target.href, sid);
+    return `${prefix}${quote}/v1/iptv/dashasset/${token}/${blob}${quote}`;
+  });
+  if (failed) return null;
+  if (sensitiveBaseIndex >= 0) {
+    let index = 0;
+    rewritten = rewritten.replace(/(<((?:[\w.-]+:)?BaseURL)\b[^>]*>)([\s\S]*?)(<\/\2\s*>)/gi, (_whole, open: string, _name: string, _value: string, close: string) => {
+      const current = index++;
+      if (current !== sensitiveBaseIndex) return _whole;
+      const blob = encrypt(root, sid);
+      return `${open}/v1/iptv/dashbase/${token}/${blob}/${close}`;
+    });
+  }
+  return rewritten;
+}
+
+function mergeDashQueries(target: URL, inheritedUrls: string[], query: Record<string, unknown>) {
+  for (const inheritedUrl of inheritedUrls) {
+    for (const [name, value] of new URL(inheritedUrl).searchParams) if (!target.searchParams.has(name)) target.searchParams.append(name, value);
+  }
+  // Les paramètres d'authentification du fournisseur prévalent sur les ajouts venant du lecteur.
+  for (const [name, raw] of Object.entries(query)) {
+    if (target.searchParams.has(name)) continue;
+    const values = Array.isArray(raw) ? raw : [raw];
+    for (const value of values) if (typeof value === 'string') target.searchParams.append(name, value);
+  }
+}
 
 /**
  * Relais de lecture. Le jeton (HMAC, durée limitée) est la seule authentification : le lecteur ne présente pas d'en-tête
@@ -55,16 +231,73 @@ export class IptvController {
     const start = await this.relay.resolve(v.claims);
     if (!start) this.deny(res);
     res.setHeader('Cache-Control', 'no-store');
+    const ctx = await this.ctx(v.claims);
+    if (v.claims.cn && !ctx) this.deny(res); // activation/connexion révoquée depuis l'émission du jeton
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
-    try { up = await this.relay.fetchUpstream(start); } catch { res.status(502).end(); return; }
-    if (!up.res.ok) { await up.res.body?.cancel(); res.status(502).end(); return; }
-    const text = await up.res.text();
-    if (text.length > MAX_PLAYLIST_BYTES || /<BaseURL[^>]*>\s*(https?:)?\/\//i.test(text)) { res.status(502).end(); return; }
-    res.status(200).setHeader('Content-Type', 'application/dash+xml').send(text);
+    try { up = await this.relay.fetchUpstream(start, undefined, ctx ? { profile: ctx.profile, key: ctx.key, sourceOrigin: ctx.sourceOrigin } : undefined); }
+    catch (e) {
+      const d = diagnoseError(e);
+      this.trace(`manifeste DASH amont injoignable [${d}] ${DIAG_LABELS[d]}`, start, d);
+      // Ces codes décrivent un rejet de la garde ou du relais avant réponse fournisseur.
+      const internal = d === 'url_invalide' || d === 'adresse_refusee' || d === 'trop_de_redirections';
+      res.status(502).setHeader('Content-Type', 'text/plain').send(`${internal ? 'relay_error' : 'provider_error'}:${d}`); return;
+    }
+    if (!up.res.ok) {
+      const d = diagnoseStatus(up.res.status);
+      this.trace(`manifeste DASH refusé [${d}] ${DIAG_LABELS[d]}`, up.finalUrl, up.res.status);
+      await up.res.body?.cancel();
+      res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_refused:${up.res.status}`); return;
+    }
+    let bytes: Uint8Array;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const chunks: Uint8Array[] = []; let size = 0;
+      if (up.res.body) {
+        const currentReader = up.res.body.getReader(); reader = currentReader;
+        try {
+          while (true) {
+            const { done, value } = await currentReader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > MAX_PLAYLIST_BYTES) { await currentReader.cancel(); res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:manifest_too_large'); return; }
+            chunks.push(value);
+          }
+        } finally { currentReader.releaseLock(); reader = undefined; }
+      }
+      bytes = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    } catch (e) {
+      try { await reader?.cancel(); } catch { /* flux déjà terminé */ }
+      try { reader?.releaseLock(); } catch { /* lecteur déjà libéré */ }
+      const d = diagnoseError(e);
+      this.trace(`lecture du manifeste DASH interrompue [${d}] ${DIAG_LABELS[d]}`, up.finalUrl, d);
+      res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;
+    }
+    let text: string;
+    try { text = decodeDashXml(bytes); }
+    catch { res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:invalid_manifest_encoding'); return; }
+    if (!isWellFormedMpd(text)) { res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:invalid_manifest'); return; }
+    if (hasAbsoluteBaseUrl(text)) {
+      this.trace('manifeste DASH refusé [BaseURL absolue]', up.finalUrl, 'relay_policy');
+      res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:absolute_base_url'); return;
+    }
+    if (hasAbsoluteDashResource(text)) {
+      this.trace('manifeste DASH refusé [URI de ressource absolue]', up.finalUrl, 'relay_policy');
+      res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:absolute_resource_url'); return;
+    }
+    const protectedText = protectSensitiveDashResources(text, up.finalUrl, token, v.claims.sid, (url, sid) => this.relay.encryptUpstream(url, sid));
+    if (protectedText === null) {
+      this.trace('manifeste DASH refusé [URI sensible non relayable en sécurité]', up.finalUrl, 'relay_policy');
+      res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:sensitive_resource_url'); return;
+    }
+    // Le MPD peut rediriger vers un chemin et ajouter un jeton temporaire en query.
+    // Conserver cette URL côté serveur, sans la renvoyer dans la réponse au lecteur.
+    this.relay.rememberDashManifest(v.claims.sid, up.finalUrl);
+    res.status(200).setHeader('Content-Type', 'application/dash+xml').send(protectedText);
   }
 
   @Public() @SkipThrottle() @Get('play/:token/*path')
-  async dashFile(@Param('token') token: string, @Param('path') path: string | string[], @Headers('range') range: string | undefined, @Res() res: Response) {
+  async dashFile(@Param('token') token: string, @Param('path') path: string | string[], @Headers('range') range: string | undefined, @Res() res: Response, @Query() query: Record<string, unknown> = {}) {
     if (!this.relay.enabled) this.deny(res);
     const v = this.relay.verify(token);
     if (!v.ok) this.deny(res);
@@ -72,10 +305,66 @@ export class IptvController {
     if (!start) this.deny(res);
     const parts = Array.isArray(path) ? path : [path];
     if (parts.some((p) => p === '' || p === '.' || p === '..' || /%2e|%2f|%5c|[\\/]/i.test(p))) this.deny(res);
-    const base = new URL('.', start);
+    const manifestUrl = this.relay.dashManifestUrl(v.claims.sid);
+    if (!manifestUrl) this.deny(res);
+    const base = new URL('.', manifestUrl);
     const target = new URL(parts.map(encodeURIComponent).join('/'), base);
     if (target.origin !== base.origin || !target.href.startsWith(base.href)) this.deny(res);
+    // Les paramètres du MPD final sont parfois des jetons requis pour chaque ressource.
+    mergeDashQueries(target, [manifestUrl], query);
     return this.serve(res, token, v.claims.sid, target.href, range, await this.ctx(v.claims));
+  }
+
+  /** BaseURL signée réécrite en référence chiffrée : les paramètres fournisseur restent côté serveur. */
+  @Public() @SkipThrottle() @Get('dashbase/:token/:blob/*path')
+  async dashBase(@Param('token') token: string, @Param('blob') blob: string, @Param('path') path: string | string[], @Headers('range') range: string | undefined, @Res() res: Response, @Query() query: Record<string, unknown> = {}) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok) this.deny(res);
+    const start = await this.relay.resolve(v.claims);
+    if (!start) this.deny(res);
+    let baseUrl: string;
+    try { baseUrl = this.relay.decryptUpstream(blob, v.claims.sid); } catch { this.deny(res); }
+    const parts = Array.isArray(path) ? path : [path];
+    if (parts.some((p) => p === '' || p === '.' || p === '..' || /%2e|%2f|%5c|[\\/]/i.test(p))) this.deny(res);
+    let target: URL;
+    try { target = new URL(parts.map(encodeURIComponent).join('/'), baseUrl); } catch { this.deny(res); }
+    mergeDashQueries(target, [baseUrl, this.relay.dashManifestUrl(v.claims.sid) ?? baseUrl], query);
+    return this.serve(res, token, v.claims.sid, target.href, range, await this.ctx(v.claims));
+  }
+
+  /** URI template signée chiffrée : seules ses variables DASH substituées voyagent dans la requête Sportora. */
+  @Public() @SkipThrottle() @Get('dashtemplate/:token/:blob')
+  async dashTemplate(@Param('token') token: string, @Param('blob') blob: string, @Headers('range') range: string | undefined, @Res() res: Response, @Query() query: Record<string, unknown> = {}) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok) this.deny(res);
+    if (!await this.relay.resolve(v.claims)) this.deny(res);
+    let template: string;
+    try { template = this.relay.decryptUpstream(blob, v.claims.sid); } catch { this.deny(res); }
+    let missing = false;
+    const target = template.replace(/__SPORTORA_DASH_VAR_(\d+)_(Number|Time|RepresentationID|Bandwidth)__/g, (_marker, index: string, name: string) => {
+      const value = query[`v${index}`];
+      if (typeof value !== 'string' || value.length > 200) { missing = true; return ''; }
+      if (name === 'RepresentationID') {
+        if (!/^[A-Za-z0-9_.-]{1,128}$/.test(value) || value === '.' || value === '..') { missing = true; return ''; }
+      } else if (!/^\d{1,20}$/.test(value)) { missing = true; return ''; }
+      return value;
+    });
+    if (missing || /__SPORTORA_DASH_VAR_\d+_(?:Number|Time|RepresentationID|Bandwidth)__/.test(target)) this.deny(res);
+    return this.serve(res, token, v.claims.sid, target, range, await this.ctx(v.claims));
+  }
+
+  /** URI statique chiffrée du MPD : revérifie les droits avant de lire la ressource amont. */
+  @Public() @SkipThrottle() @Get('dashasset/:token/:blob')
+  async dashAsset(@Param('token') token: string, @Param('blob') blob: string, @Headers('range') range: string | undefined, @Res() res: Response) {
+    if (!this.relay.enabled) this.deny(res);
+    const v = this.relay.verify(token);
+    if (!v.ok) this.deny(res);
+    if (!await this.relay.resolve(v.claims)) this.deny(res);
+    let target: string;
+    try { target = this.relay.decryptUpstream(blob, v.claims.sid); } catch { this.deny(res); }
+    return this.serve(res, token, v.claims.sid, target, range, await this.ctx(v.claims));
   }
 
   /** Playlists secondaires et segments : l'adresse amont est chiffrée dans l'URL et liée à la session. */
@@ -106,14 +395,17 @@ export class IptvController {
   private async ctx(claims: PlaybackClaims): Promise<RelayCtx | undefined> {
     if (!claims.cn) return undefined;
     const c = await this.relay.contextFor(claims);
-    return c ? { direct: c.direct, secrets: c.secrets, profile: c.profile ?? null, key: c.key } : undefined;
+    if (!c) return undefined;
+    let sourceOrigin: string;
+    try { sourceOrigin = new URL(c.url).origin; } catch { return undefined; }
+    return { direct: c.direct, secrets: c.secrets, profile: c.profile ?? null, key: c.key, sourceOrigin };
   }
 
   private async serve(res: Response, token: string, sid: string, url: string, range?: string, ctx?: RelayCtx) {
     res.setHeader('Cache-Control', 'no-store');
     let up: Awaited<ReturnType<IptvRelayService['fetchUpstream']>>;
     const t0 = Date.now();
-    try { up = await this.relay.fetchUpstream(url, range, ctx ? { profile: ctx.profile, key: ctx.key } : undefined); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) {
+    try { up = await this.relay.fetchUpstream(url, range, ctx ? { profile: ctx.profile, key: ctx.key, sourceOrigin: ctx.sourceOrigin } : undefined); const dt = Date.now() - t0; if (dt > 1500) this.trace(`amont lent (${dt} ms)`, up.finalUrl, up.res.status); } catch (e) {
       const d = diagnoseError(e); // code fermé seulement : le message d'origine peut contenir l'adresse du fournisseur
       this.trace(`amont injoignable [${d}] ${DIAG_LABELS[d]}`, url, d);
       res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;

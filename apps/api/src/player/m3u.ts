@@ -1,9 +1,11 @@
 /** Lecture d'une playlist M3U. Pure : aucune requête réseau. Le M3U ne distingue pas toujours films et séries : on le déduit prudemment. */
 import { sanitizeProfile, type SourceProfile } from '../iptv/source-profile.js';
 
-export type ItemType = 'live' | 'movie' | 'series';
+export type ItemType = 'live' | 'movie' | 'series' | 'unknown';
+export type StreamProtocol = 'hls' | 'dash' | 'progressive' | 'unknown';
 export interface M3uEntry {
   id: string; name: string; group: string; logo: string | null; url: string; tvgId: string | null; type: ItemType; ext: string | null;
+  durationSecs?: number | null;
   /** Numéro de chaîne (tvg-chno / channel-number) quand la playlist le donne. */
   chno?: number;
   profile?: SourceProfile;
@@ -11,18 +13,40 @@ export interface M3uEntry {
 /** `epgUrl` = première adresse XMLTV annoncée ; `epgUrls` = toutes (la balise peut en contenir plusieurs, séparées par des virgules). */
 export interface M3uResult { entries: M3uEntry[]; epgUrl: string | null; epgUrls: string[]; skipped: number }
 
-const VIDEO_EXT = /\.(mp4|mkv|avi|mov|webm|m4v|wmv|flv)(\?|$)/i;
+const PROGRESSIVE_EXT = /\.(mp4|mkv|avi|mov|webm|m4v|wmv|flv|ts)$/i;
 
-export function classifyUrl(url: string): ItemType {
-  const path = (() => { try { return new URL(url).pathname; } catch { return url; } })();
-  if (/\/movie\//i.test(path)) return 'movie';
-  if (/\/series\//i.test(path)) return 'series';
-  if (VIDEO_EXT.test(path)) return 'movie';
-  return 'live';
+function pathOf(url: string): string {
+  try { return new URL(url).pathname; } catch { return url.split(/[?#]/, 1)[0] ?? url; }
+}
+
+/** Le suffixe décrit le transport, pas le type du contenu : HLS/DASH peuvent être du Live ou de la VOD. */
+export function classifyStreamProtocol(url: string): StreamProtocol {
+  const path = pathOf(url);
+  if (/\.m3u8?$/i.test(path)) return 'hls';
+  if (/\.mpd$/i.test(path)) return 'dash';
+  if (PROGRESSIVE_EXT.test(path)) return 'progressive';
+  return 'unknown';
+}
+
+export function classifyUrl(url: string, hints: { group?: string | null; tvgId?: string | null; chno?: number } = {}): ItemType {
+  const path = pathOf(url);
+  const signals = new Set<ItemType>();
+  // Les chemins standards de panels Xtream sont un signal parmi les autres, pas une priorité absolue.
+  for (const match of path.matchAll(/(?:^|\/)(live|movie|series)(?=\/|$)/gi)) signals.add(match[1]!.toLowerCase() as ItemType);
+  const group = (hints.group ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\b(vod|movies?|films?|cinema|cine)\b/.test(group)) signals.add('movie');
+  if (/\b(series|shows?|seasons?|episodes?|saisons?|series)\b/.test(group)) signals.add('series');
+  if (/\b(live|direct|channels?|chaines?|television|tv)\b/.test(group)) signals.add('live');
+  if (hints.tvgId || (hints.chno !== undefined && Number.isInteger(hints.chno) && hints.chno > 0)) signals.add('live');
+
+  const result = [...signals];
+  if (result.length > 1) return 'unknown'; // métadonnées contradictoires : ne pas inventer
+  if (result.length === 1) return result[0]!;
+  return 'unknown';
 }
 
 export function extensionOf(url: string): string | null {
-  try { const m = /\.([a-z0-9]{2,5})$/i.exec(new URL(url).pathname); return m ? m[1]!.toLowerCase() : null; } catch { return null; }
+  const m = /\.([a-z0-9]{2,5})$/i.exec(pathOf(url)); return m ? m[1]!.toLowerCase() : null;
 }
 
 /**
@@ -87,7 +111,7 @@ export function parseM3u(text: string, idOf: (url: string) => string, maxEntries
   const entries: M3uEntry[] = [];
   let epgUrls: string[] = [];
   let skipped = 0;
-  let cur: { name: string; group: string; logo: string | null; tvgId: string | null; chno?: number } | null = null;
+  let cur: { name: string; group: string; logo: string | null; tvgId: string | null; chno?: number; durationSecs: number | null } | null = null;
   let groupOverride: string | null = null;
   let pending: Opts = {};
   // Parcours ligne à ligne sans tableau intermédiaire : une playlist de plusieurs dizaines de Mo ne double pas sa taille en mémoire.
@@ -103,16 +127,18 @@ export function parseM3u(text: string, idOf: (url: string) => string, maxEntries
       epgUrls = (a['url-tvg'] ?? a['x-tvg-url'] ?? '').split(',').map((s) => s.trim()).filter((s) => httpUrl(s));
       continue;
     }
-    if (/^#EXTGRP:/i.test(line)) { groupOverride = line.slice(8).trim() || null; continue; }
+    if (/^#EXTGRP:/i.test(line)) { const g = line.slice(8).trim() || null; if (cur && g) cur.group = g; else groupOverride = g; continue; }
     if (/^#EXTINF:/i.test(line)) {
       const body = line.slice(8);
       const comma = titleComma(body);
       const a = attrsOf(comma >= 0 ? body.slice(0, comma) : body);
       const title = comma >= 0 ? body.slice(comma + 1).trim() : '';
       const chnoRaw = Number(a['tvg-chno'] ?? a['channel-number']);
+      const durationRaw = Number((comma >= 0 ? body.slice(0, comma) : body).trim().split(/\s+/, 1)[0]);
       cur = {
         name: title || a['tvg-name'] || 'Sans nom', group: a['group-title'] ?? groupOverride ?? 'Sans catégorie',
-        logo: a['tvg-logo'] ?? null, tvgId: a['tvg-id'] ?? null, ...(Number.isInteger(chnoRaw) && chnoRaw > 0 ? { chno: chnoRaw } : {}),
+        logo: a['tvg-logo'] ?? null, tvgId: a['tvg-id'] ?? null, durationSecs: Number.isFinite(durationRaw) ? durationRaw : null,
+        ...(Number.isInteger(chnoRaw) && chnoRaw > 0 ? { chno: chnoRaw } : {}),
       };
       continue;
     }
@@ -126,7 +152,8 @@ export function parseM3u(text: string, idOf: (url: string) => string, maxEntries
     if (!/^https?:\/\//i.test(url)) { skipped++; cur = null; continue; }   // seuls http(s) sont lus (pas de file:, rtmp:…)
     if (entries.length >= maxEntries) { skipped++; cur = null; continue; }
     const profile = keepValid(opts);
-    entries.push({ id: idOf(url), name: cur.name, group: cur.group, logo: httpUrl(cur.logo ?? undefined), url, tvgId: cur.tvgId, type: classifyUrl(url), ext: extensionOf(url), ...(cur.chno ? { chno: cur.chno } : {}), ...(profile ? { profile } : {}) });
+    entries.push({ id: idOf(url), name: cur.name, group: cur.group, logo: httpUrl(cur.logo ?? undefined), url, tvgId: cur.tvgId,
+      type: classifyUrl(url, { group: cur.group, tvgId: cur.tvgId, chno: cur.chno }), ext: extensionOf(url), durationSecs: cur.durationSecs, ...(cur.chno ? { chno: cur.chno } : {}), ...(profile ? { profile } : {}) });
     cur = null; groupOverride = null;
   }
   return { entries, epgUrl: epgUrls[0] ?? null, epgUrls, skipped };

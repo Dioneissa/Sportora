@@ -1,7 +1,8 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { IptvRelayService, type ConnectionPlayback } from '../iptv/iptv-relay.service.js';
 import type { PlaybackClaims } from '../iptv/playback-token.js';
-import { mergeProfiles, publicHeaders, type SourceProfile } from '../iptv/source-profile.js';
+import { mergeProfiles } from '../iptv/source-profile.js';
+import { classifyStreamProtocol } from './m3u.js';
 import { ActivationService } from './activation.service.js';
 import { CatalogService } from './catalog.service.js';
 import { ConnectionsService } from './connections.service.js';
@@ -45,7 +46,7 @@ export class PlayerService {
     if (dt > 1000) this.log.warn(`catalogue lu en ${dt} ms (cache froid) avant lecture`);
     if (!item) throw new NotFoundException('Contenu introuvable dans votre bouquet');
 
-    let ext: string | null = null; let kind: 'hls' | 'media' = 'media'; let m3uUrl: string | null = null; let entryProfile: SourceProfile | undefined;
+    let ext: string | null = null; let kind: 'hls' | 'dash' | 'media' = 'media';
     if (conn.secrets.kind === 'xtream') {
       if (req.type === 'live') kind = 'hls';
       else if (req.type === 'movie') ext = item.ext ?? 'mp4';
@@ -56,29 +57,24 @@ export class PlayerService {
       } else throw new NotFoundException('Une série se lit épisode par épisode');
     } else {
       const e = await this.catalog.m3uEntry(ent.connectionId, req.id);
-      if (!e || req.type === 'episode') throw new NotFoundException('Contenu introuvable');
-      m3uUrl = e.url; entryProfile = e.profile;
-      kind = /\.m3u8?(\?|$)/i.test(new URL(e.url).pathname + new URL(e.url).search) ? 'hls' : 'media';
+      if (!e || req.type === 'episode' || e.type !== req.type) throw new NotFoundException('Contenu introuvable');
+      const protocol = classifyStreamProtocol(e.url);
+      if (protocol === 'unknown') throw new NotFoundException('Format de flux indéterminé dans la playlist');
+      kind = protocol === 'progressive' ? 'media' : protocol;
       ext = e.ext ?? (kind === 'media' ? 'ts' : null);
     }
-    // Mode « direct » (réglé par connexion) : l'application lit chez le fournisseur avec l'URL de la ligne, comme un lecteur IPTV classique.
-    // L'accès (activation, durée, bouquet, pays) vient d'être vérifié ; en revanche le relais ne peut plus couper un flux déjà ouvert.
-    // Web inclus : beaucoup de panels répondent avec Access-Control-Allow-Origin: * (vérifié sur celui de test). Limite du navigateur :
-    // une page https ne peut pas charger un fournisseur en http (contenu mixte) ; dans ce cas, garder la connexion en « auto » ou « relay ».
-    if (conn.row.delivery === 'direct') {
-      const x = conn.secrets.kind === 'xtream' ? this.connections.xtream(conn.secrets) : null;
-      const upstream = x
-        ? (req.type === 'live' ? x.liveUrl(req.id, 'm3u8') : req.type === 'movie' ? x.movieUrl(req.id, ext ?? 'mp4') : x.episodeUrl(req.id, ext ?? 'mp4'))
-        : m3uUrl;
-      // User-Agent et Referer exigés par le fournisseur : transmis au lecteur (jamais Cookie ni Authorization).
-      const headers = publicHeaders(mergeProfiles(conn.secrets.profile, entryProfile));
-      if (upstream) return { playUrl: upstream, protocol: kind === 'hls' ? 'hls' : 'progressive', expiresInSeconds: 6 * 3600, direct: true, ...(Object.keys(headers).length ? { headers } : {}) };
-    }
+    // Les URL Xtream contiennent toujours le nom d'utilisateur et le mot de passe, et une URL M3U
+    // peut contenir un jeton impossible à distinguer d'un chemin opaque. Même si la connexion a
+    // historiquement choisi « direct », la lecture passe donc par le relais SPORTORA : l'adresse
+    // amont et ses secrets ne sont jamais remis à l'application. Les profils autorisés sont appliqués
+    // côté relais. Le réglage et les données de connexion sont conservés.
     const direct = conn.row.delivery === 'auto' && ctx.platform !== 'web' && conn.secrets.kind === 'xtream';
-    const ttl = kind === 'hls' ? this.relay.cfg.ttlSeconds : Math.max(this.relay.cfg.ttlSeconds, 6 * 3600);
+    const ttl = kind === 'media' ? Math.max(this.relay.cfg.ttlSeconds, 6 * 3600) : this.relay.cfg.ttlSeconds;
     const token = this.relay.mintToken({ sub: `dev:${device.id}`, ch: `cn:${ent.connectionId}`, cn: ent.connectionId, it: `${req.type}:${req.id}${ext ? `:${ext}` : ''}`, dr: direct, cc: ctx.country }, ttl);
-    const playUrl = kind === 'hls' ? `${ctx.origin}/v1/iptv/play/${token}/index.m3u8` : `${ctx.origin}/v1/iptv/m/${token}/video.${ext ?? 'mp4'}`;
-    return { playUrl, protocol: kind === 'hls' ? 'hls' : 'progressive', expiresInSeconds: ttl };
+    const playUrl = kind === 'hls' ? `${ctx.origin}/v1/iptv/play/${token}/index.m3u8`
+      : kind === 'dash' ? `${ctx.origin}/v1/iptv/play/${token}/index.mpd`
+        : `${ctx.origin}/v1/iptv/m/${token}/video.${ext ?? 'mp4'}`;
+    return { playUrl, protocol: kind === 'media' ? 'progressive' : kind, expiresInSeconds: ttl };
   }
 
   /** Appelé par le relais à CHAQUE rafraîchissement : revérifie activation, durée, suspension, connexion et pays. Null = refus. */

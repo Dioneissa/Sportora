@@ -3,13 +3,14 @@ import { createHmac } from 'node:crypto';
 import type { SourceProfile } from '../iptv/source-profile.js';
 import { SupabaseService } from '../supabase/supabase.service.js';
 import { ConnectionsService } from './connections.service.js';
-import { parseM3u, type M3uEntry } from './m3u.js';
+import { parseM3u, type ItemType, type M3uEntry } from './m3u.js';
 import { parseXmltv, upcoming, xmltvText, type XmltvGuide } from './xmltv.js';
 import type { XEpg, XEpisode, XType } from './xtream.js';
 
 export interface CatalogCategory { id: string; name: string; count: number }
-export interface CatalogItem { id: string; name: string; logo: string | null; categoryId: string | null; rating: string | null; ext: string | null; epgId: string | null }
+export interface CatalogItem { id: string; name: string; logo: string | null; categoryId: string | null; rating: string | null; ext: string | null; epgId: string | null; type?: ItemType; durationSecs?: number | null }
 type Bouquet = { live: string[]; movie: string[]; series: string[] } | null;
+type CatalogType = XType | 'unknown';
 interface Loaded { at: number; categories: { id: string; name: string }[]; items: CatalogItem[] }
 interface M3uLoaded { at: number; entries: M3uEntry[]; epgUrl: string | null; epgUrls: string[] }
 interface GuideLoaded { at: number; guide: XmltvGuide }
@@ -102,7 +103,7 @@ export class CatalogService {
     return t;
   }
 
-  private async load(connectionId: string, type: XType, now = Date.now()): Promise<Loaded> {
+  private async load(connectionId: string, type: CatalogType, now = Date.now()): Promise<Loaded> {
     const key = `${connectionId}:${type}`;
     const hit = this.xcache.get(key);
     if (hit && now - hit.at < TTL_MS) return hit;
@@ -111,28 +112,36 @@ export class CatalogService {
       if (!c) throw new Error('connexion introuvable');
       let loaded: Loaded;
       if (c.secrets.kind === 'xtream') {
-        const x = this.connections.xtream(c.secrets, connectionId);
-        const [categories, items] = await Promise.all([x.categories(type), x.items(type)]);
-        loaded = { at: now, categories, items };
+        if (type === 'unknown') loaded = { at: now, categories: [], items: [] };
+        else {
+          const x = this.connections.xtream(c.secrets, connectionId);
+          const [categories, items] = await Promise.all([x.categories(type), x.items(type)]);
+          loaded = { at: now, categories, items };
+        }
       } else {
         const m = await this.m3u(connectionId, now);
         const entries = m.entries.filter((e) => e.type === type);
         const groups = [...new Set(entries.map((e) => e.group))];
-        loaded = { at: now, categories: groups.map((g) => ({ id: g, name: g })), items: entries.map((e) => ({ id: e.id, name: e.name, logo: e.logo, categoryId: e.group, rating: null, ext: e.ext, epgId: e.tvgId })) };
+        loaded = { at: now, categories: groups.map((g) => ({ id: g, name: g })), items: entries.map((e) => ({ id: e.id, name: e.name, logo: e.logo, categoryId: e.group, rating: null, ext: e.ext, epgId: e.tvgId, type: e.type, durationSecs: e.durationSecs })) };
       }
       this.evict(this.xcache); this.xcache.set(key, loaded);
       return loaded;
     });
   }
 
-  private allowedSet(b: Bouquet, type: XType, cats: { id: string; name: string }[]): Set<string> | null {
+  private allowedSet(b: Bouquet, type: CatalogType, cats: { id: string; name: string }[]): Set<string> | null {
+    if (type === 'unknown') {
+      if (!b || [b.live, b.movie, b.series].some((v) => v.length === 0)) return null;
+      const want = new Set([...b.live, ...b.movie, ...b.series].map((s) => s.toLowerCase()));
+      return new Set(cats.filter((c) => want.has(c.id.toLowerCase()) || want.has(c.name.toLowerCase())).map((c) => c.id));
+    }
     const list = b?.[type] ?? [];
     if (list.length === 0) return null; // aucune restriction : tout ce que la connexion fournit
     const want = new Set(list.map((s) => s.toLowerCase()));
     return new Set(cats.filter((c) => want.has(c.id.toLowerCase()) || want.has(c.name.toLowerCase())).map((c) => c.id));
   }
 
-  async categories(connectionId: string, type: XType, bouquetId: string | null): Promise<CatalogCategory[]> {
+  async categories(connectionId: string, type: CatalogType, bouquetId: string | null): Promise<CatalogCategory[]> {
     const l = await this.load(connectionId, type);
     const allowed = this.allowedSet(await this.bouquetFilter(bouquetId), type, l.categories);
     const count = new Map<string, number>();
@@ -140,7 +149,7 @@ export class CatalogService {
     return l.categories.filter((c) => !allowed || allowed.has(c.id)).map((c) => ({ ...c, count: count.get(c.id) ?? 0 }));
   }
 
-  async items(connectionId: string, type: XType, bouquetId: string | null, o: { categoryId?: string; q?: string; page?: number; pageSize?: number }) {
+  async items(connectionId: string, type: CatalogType, bouquetId: string | null, o: { categoryId?: string; q?: string; page?: number; pageSize?: number }) {
     const l = await this.load(connectionId, type);
     const allowed = this.allowedSet(await this.bouquetFilter(bouquetId), type, l.categories);
     const q = o.q?.trim().toLowerCase();

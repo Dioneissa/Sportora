@@ -14,6 +14,7 @@ import { ConnectionsService } from './connections.service.js';
 import { computePeriod, deviceState, generateActivationCode, normalizeCode, normalizeMac } from './device-rules.js';
 import { DeviceController } from './device.controller.js';
 import { DeviceService, type DeviceRow } from './device.service.js';
+import { PlayerController } from './player.controller.js';
 import { classifyUrl, parseM3u } from './m3u.js';
 import { OffersService } from './offers.service.js';
 import { ExternalService } from './external.service.js';
@@ -146,7 +147,7 @@ describe('lecture M3U', () => {
     const r = parseM3u(`#EXTM3U url-tvg="http://epg/x.xml"\n#EXTINF:-1 tvg-id="a" tvg-logo="http://l/a.png" group-title="Sport",Chaîne A\nhttp://h/live/u/p/1.m3u8\n#EXTINF:-1 group-title="Ciné",Film\nhttp://h/movie/u/p/2.mp4\n#EXTINF:-1,Série\nhttp://h/series/u/p/3.mkv\n#EXTINF:-1,Rtmp\nrtmp://h/x\n#EXTINF:-1,Fichier\nfile:///etc/passwd\n`, (u) => u.slice(-6));
     expect(r.entries.map((e) => [e.name, e.group, e.type])).toEqual([['Chaîne A', 'Sport', 'live'], ['Film', 'Ciné', 'movie'], ['Série', 'Sans catégorie', 'series']]);
     expect(r.entries[0]!.logo).toBe('http://l/a.png'); expect(r.epgUrl).toBe('http://epg/x.xml'); expect(r.skipped).toBe(2);
-    expect(classifyUrl('http://h/x/film.mkv')).toBe('movie');
+    expect(classifyUrl('http://h/x/film.mkv')).toBe('unknown');
   });
 });
 
@@ -158,6 +159,8 @@ describe('segments directs : jamais d’identifiant, jamais de clé ni de playli
     expect(canGoDirect('http://cdn.example/a/seg1.ts', sec, true)).toBe(true);     // sauf déploiement qui l'autorise
     expect(canGoDirect('https://cdn.example/hls/userx/passy/seg1.ts', sec, false)).toBe(false);
     expect(canGoDirect('https://cdn.example/seg.ts?token=passy', sec, false)).toBe(false);
+    expect(canGoDirect('https://cdn.example/seg.ts?x=opaque', [], false)).toBe(false); // nom de jeton inconnu : toute query reste relayée
+    expect(canGoDirect('https://cdn.example/seg.ts#session', [], false)).toBe(false);
     expect(canGoDirect('https://cdn.example/sub/index.m3u8', sec, false)).toBe(false);
     expect(canGoDirect('https://u:p@cdn.example/seg.ts', sec, false)).toBe(false);
     expect(canGoDirect('ftp://cdn.example/seg.ts', sec, true)).toBe(false);
@@ -295,21 +298,32 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await expect(player.play(d2, { type: 'live', id: '102' }, ctx(), at(1000))).rejects.toThrow(/bouquet/);
   });
 
-  it('5a. Livraison « direct » : l\'app reçoit l\'URL de la ligne (accès vérifié) ; le web reste relayé ; sans accès, rien ne sort', async () => {
+  it('5a. Livraison « direct » : les URL Xtream avec identifiants restent relayées ; sans accès, rien ne sort', async () => {
     const c = await xtream({ delivery: 'direct' });
     const { device } = await newDevice();
     await expect(player.play(device, { type: 'live', id: '101' }, ctx(), T0)).rejects.toThrow();   // pas d'activation : aucune URL
     await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: c.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
     const live = await player.play(device, { type: 'live', id: '101' }, ctx(), T0);
-    expect(live).toMatchObject({ protocol: 'hls', direct: true });
-    expect(live.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
+    expect(live).toMatchObject({ protocol: 'hls' });
+    expect(live.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\/[^/]+\/index\.m3u8$/);
+    expect(live.playUrl).not.toMatch(/cli-user-xyz|cli-pass-secret/);
     const movie = await player.play(device, { type: 'movie', id: '201' }, ctx(), T0);
-    expect(movie.protocol).toBe('progressive'); expect(movie.playUrl).toMatch(/\/movie\/cli-user-xyz\/cli-pass-secret\/201\.mkv$/);
-    const web = await player.play(device, { type: 'live', id: '101' }, ctx('web'), T0);   // le web aussi (si le fournisseur autorise CORS)
-    expect(web).toMatchObject({ direct: true }); expect(web.playUrl).toMatch(/\/live\/cli-user-xyz\/cli-pass-secret\/101\.m3u8$/);
+    expect(movie.protocol).toBe('progressive'); expect(movie.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/m\/[^/]+\/video\.mkv$/);
+    expect(movie.playUrl).not.toMatch(/cli-user-xyz|cli-pass-secret/);
+    const web = await player.play(device, { type: 'live', id: '101' }, ctx('web'), T0);
+    expect(web.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\/[^/]+\/index\.m3u8$/);
+    expect(web.playUrl).not.toMatch(/cli-user-xyz|cli-pass-secret/);
+
+    const m3u = await connections.create(ADMIN, { name: 'M3U directe', kind: 'm3u', url: `${server()}/m3u/list.m3u`, delivery: 'direct', confirmSourceAuthorized: true });
+    const m3uDevice = (await newDevice()).device;
+    await activations.activate(ADMIN, { deviceUuid: m3uDevice.id, connectionId: m3u.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    const m3uItem = (await catalog.items(m3u.id, 'live', null, {})).items[0]!;
+    const m3uPlay = await player.play(m3uDevice, { type: 'live', id: m3uItem.id }, ctx(), T0);
+    expect(m3uPlay.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\/[^/]+\/index\.m3u8$/);
+    expect(m3uPlay.playUrl).not.toMatch(/127\.0\.0\.1|cli-user-xyz|cli-pass-secret/);
   });
 
-  it('5a-bis. Profil de source : chiffré avec les identifiants, jamais affiché ; direct → User-Agent/Referer seulement ; relais → profil appliqué ; entrée invalide refusée', async () => {
+  it('5a-bis. Profil de source : chiffré avec les identifiants, jamais affiché au client ; relayé ; entrée invalide refusée', async () => {
     const profile = { userAgent: 'Agent/7', referer: 'https://portail.test/', headers: { Cookie: 'sess=COOKIE-SECRET', 'X-Token': 'tok-secret' }, maxConcurrent: 2 };
     await expect(xtream({ profile: { userAgent: 'x\r\nEvil: 1' } })).rejects.toThrow(/Profil de source/);
     await expect(xtream({ profile: { headers: { Host: 'autre' } } })).rejects.toThrow(/Profil de source/);
@@ -321,13 +335,15 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     const { device } = await newDevice();
     await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: direct.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
     const live = await player.play(device, { type: 'live', id: '101' }, ctx(), T0);
-    expect(live).toMatchObject({ direct: true, headers: { 'User-Agent': 'Agent/7', Referer: 'https://portail.test/' } });
-    expect(JSON.stringify(live)).not.toMatch(/COOKIE-SECRET|tok-secret|Cookie|X-Token/i);   // jamais Cookie ni en-têtes d'authentification côté application
+    expect(live.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\//);
+    expect(JSON.stringify(live)).not.toMatch(/Agent\/7|portail\.test|COOKIE-SECRET|tok-secret|Cookie|X-Token/i); // profil conservé côté serveur uniquement
     // Sans profil : aucune clé « headers » dans la réponse (comportement inchangé).
     const plain = await xtream({ name: 'Sans profil', delivery: 'direct' });
     const d2 = (await newDevice()).device;
     await activations.activate(ADMIN, { deviceUuid: d2.id, connectionId: plain.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
-    expect(await player.play(d2, { type: 'live', id: '101' }, ctx(), T0)).not.toHaveProperty('headers');
+    const plainPlay = await player.play(d2, { type: 'live', id: '101' }, ctx(), T0);
+    expect(plainPlay.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\//);
+    expect(JSON.stringify(plainPlay)).not.toMatch(/cli-user-xyz|cli-pass-secret/);
     // Relais : le contexte de lecture porte le profil (User-Agent, Referer, en-têtes, limite) pour chaque requête vers le fournisseur.
     const relayed = await xtream({ name: 'Relayée', delivery: 'relay', profile });
     const d3 = (await newDevice()).device;
@@ -355,6 +371,41 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     const bad = await connections.create(ADMIN, { name: 'Guide absent', kind: 'm3u', url: `${server()}/m3u/badguide.m3u`, confirmSourceAuthorized: true } as never);
     const t = (await catalog.items(bad.id, 'live', null, {})).items[0]!.id;
     expect(await catalog.epg(bad.id, t)).toEqual({ available: false, programs: [] });                         // guide introuvable : pas d'erreur
+  });
+
+  it('5a-quater. M3U : un MPD classé par métadonnées est lu via le relais DASH ; les entrées ambiguës restent unknown', async () => {
+    const content = `#EXTM3U\n#EXTINF:-1 tvg-id="dash-live" group-title="Live TV",DASH direct\nhttps://provider.test/manifest.mpd?token=secret-query\n#EXTINF:-1 group-title="Sport",À classer\nhttps://provider.test/no-extension?token=other-secret\n#EXTINF:-1 group-title="Movies",Film classé\nhttps://provider.test/movie/12.mp4?token=movie-secret\n#EXTINF:-1 group-title="Series",Série classée\nhttps://provider.test/series/13.mkv?token=series-secret\n`;
+    const c = await connections.create(ADMIN, { name: 'M3U DASH', kind: 'm3u', content, confirmSourceAuthorized: true });
+    const live = await catalog.items(c.id, 'live', null, {});
+    const movies = await catalog.items(c.id, 'movie', null, {});
+    const series = await catalog.items(c.id, 'series', null, {});
+    const unknown = await catalog.items(c.id, 'unknown', null, {});
+    expect(live.items).toMatchObject([{ name: 'DASH direct', type: 'live' }]);
+    expect(await catalog.m3uEntry(c.id, live.items[0]!.id)).toMatchObject({ type: 'live', ext: 'mpd' });
+    expect(movies.items).toMatchObject([{ name: 'Film classé', type: 'movie' }]);
+    expect(series.items).toMatchObject([{ name: 'Série classée', type: 'series' }]);
+    expect(unknown.items).toMatchObject([{ name: 'À classer', type: 'unknown' }]);
+    expect(await connections.test(ADMIN, c.id)).toMatchObject({ ok: true, details: { items: 4, live: 1, movies: 1, series: 1, unknown: 1 } });
+    db.seed('bouquets', [{ id: 'm3u-bouquet', code: 'M3U_TYPES', name: 'M3U_TYPES', is_active: true, category_filter: { live: ['Live TV'], movie: ['Movies'], series: ['Series'] } }]);
+    expect((await catalog.items(c.id, 'live', 'm3u-bouquet', {})).items.map((i) => i.name)).toEqual(['DASH direct']);
+    expect((await catalog.items(c.id, 'movie', 'm3u-bouquet', {})).items.map((i) => i.name)).toEqual(['Film classé']);
+    expect((await catalog.items(c.id, 'series', 'm3u-bouquet', {})).items.map((i) => i.name)).toEqual(['Série classée']);
+    n++;
+    const registered = await devices.register({ deviceId: `diag-test-${String(n).padStart(4, '0')}`, platform: 'android' }, '1.2.3.4', T0);
+    const device = registered.device;
+    await activations.activate(ADMIN, { deviceUuid: device.id, connectionId: c.id, kind: 'monthly', startsAt: at(-1000), endsAt: at(30 * DAY) }, T0);
+    const playerController = new PlayerController(devices, activations, catalog, player);
+    const apiUnknown = await playerController.items({ type: 'unknown', page: '1', pageSize: '60' }, { headers: { 'x-device-id': device.device_id, 'x-device-secret': registered.secret }, ip: '1.2.3.4' });
+    expect(apiUnknown).toMatchObject({ items: [{ name: 'À classer', type: 'unknown' }], total: 1 });
+    await expect(player.play(device, { type: 'live', id: unknown.items[0]!.id }, ctx(), T0)).rejects.toThrow(/introuvable/);
+    const xtreamConnection = await xtream();
+    expect(await catalog.items(xtreamConnection.id, 'unknown', null, {})).toMatchObject({ total: 0, items: [] });
+    const play = await player.play(device, { type: 'live', id: live.items[0]!.id }, ctx(), T0);
+    expect(play.protocol).toBe('dash'); expect(play.playUrl).toMatch(/^https:\/\/api\.test\/v1\/iptv\/play\/[^/]+\/index\.mpd$/);
+    expect(play.playUrl).not.toContain('secret-query'); expect(play.playUrl).not.toContain('other-secret');
+    const verdict = relay.verify(tokenOf(play.playUrl));
+    expect(verdict.ok).toBe(true);
+    if (verdict.ok) expect((await relay.contextFor(verdict.claims))?.url).toBe('https://provider.test/manifest.mpd?token=secret-query');
   });
 
   it('5b. Lecture : URL SPORTORA à jeton (jamais le fournisseur) ; HLS mixte direct/relais ; film en lecture par morceaux', async () => {
@@ -786,7 +837,7 @@ describe('activation par appareil (Xtream, M3U, relais)', () => {
     await activations.activate(ADMIN, { deviceUuid: reg.id, connectionId: c.id, kind: 'monthly', startsAt: at(-1000) }, T0);
     const regAct = db.tables.device_activations![0]!.id as string;
     await expect(external.suspend(ADMIN, regAct)).rejects.toThrow(/Activations IPTV/);   // parcours B non touché par C
-    await expect(external.revoke(ADMIN, regAct)).rejects.toThrow();
+    await expect(external.revoke(ADMIN, regAct, undefined)).rejects.toThrow();
     await external.activate(ADMIN, direct(ext) as never, new Date());
     const extAct = db.tables.device_activations!.find((a) => a.source === 'external')!.id as string;
     await expect(activations.edit(ADMIN, extAct, { connectionId: c.id })).rejects.toThrow(/playlist externe/);

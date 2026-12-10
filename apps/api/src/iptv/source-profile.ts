@@ -8,14 +8,14 @@ export interface SourceProfile {
   referer?: string;
   /** En-têtes fixes (ex. Origin, Accept-Language, Authorization, Cookie fournis par le fournisseur). */
   headers?: Record<string, string>;
+  /** Origines CDN explicitement autorisées à recevoir ce profil fournisseur. Exactes (schéma + hôte + port), jamais des motifs. */
+  allowedOrigins?: string[];
   /** Requêtes simultanées vers le fournisseur pour cette connexion (1–20). Absent = pas de limite. */
   maxConcurrent?: number;
 }
 
 export const DEFAULT_USER_AGENT = 'VLC/3.0.20 LibVLC/3.0.20';
 const FORBIDDEN = /^(host|content-length|transfer-encoding|connection|upgrade|te|trailer|expect|keep-alive|proxy-.*|sec-.*|x-forwarded-.*|forwarded|range|accept-encoding)$/i;
-/** Ne suivent JAMAIS une redirection vers une autre origine : ils n'appartiennent qu'au fournisseur désigné. */
-const SENSITIVE = /^(cookie|authorization)$/i;
 const NAME = /^[A-Za-z0-9-]{1,40}$/;
 const CTRL = /[\r\n\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
@@ -56,6 +56,20 @@ export function sanitizeProfile(input: unknown): SourceProfile | null {
     }
     if (Object.keys(h).length) out.headers = h;
   }
+  if (o.allowedOrigins !== undefined && o.allowedOrigins !== null) {
+    if (!Array.isArray(o.allowedOrigins) || o.allowedOrigins.length > 10) throw new ProfileError('10 origines autorisées au maximum');
+    const origins = new Set<string>();
+    for (const raw of o.allowedOrigins) {
+      if (typeof raw !== 'string') throw new ProfileError('origine autorisée invalide');
+      const value = clean(raw, 300, 'origine autorisée');
+      let u: URL; try { u = new URL(value); } catch { throw new ProfileError('origine autorisée : adresse invalide'); }
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.username || u.password || u.pathname !== '/' || u.search || u.hash) {
+        throw new ProfileError('origine autorisée : une origine http(s) exacte est requise');
+      }
+      origins.add(u.origin);
+    }
+    if (origins.size) out.allowedOrigins = [...origins];
+  }
   if (o.maxConcurrent !== undefined && o.maxConcurrent !== null && o.maxConcurrent !== '') {
     const n = Number(o.maxConcurrent);
     if (!Number.isInteger(n) || n < 1 || n > 20) throw new ProfileError('limite de requêtes simultanées : entier de 1 à 20');
@@ -72,12 +86,14 @@ export function mergeProfiles(base?: SourceProfile | null, over?: SourceProfile 
   return m;
 }
 
-/** En-têtes d'une requête vers `url`. `origin` = origine de la première URL : les en-têtes sensibles ne la quittent pas. */
+/** En-têtes vers l'origine initiale ou un CDN explicitement autorisé dans le profil chiffré. */
 export function headersFor(profile: SourceProfile | null | undefined, url: string, origin: string, range?: string): Record<string, string> {
-  const h: Record<string, string> = { 'User-Agent': profile?.userAgent ?? DEFAULT_USER_AGENT };
-  let sameOrigin = false; try { sameOrigin = new URL(url).origin === origin; } catch { /* url illisible : traitée comme étrangère */ }
-  if (profile?.referer) h.Referer = profile.referer;
-  for (const [k, v] of Object.entries(profile?.headers ?? {})) if (!SENSITIVE.test(k) || sameOrigin) h[k] = v;
+  let targetOrigin = ''; try { targetOrigin = new URL(url).origin; } catch { /* URL illisible : profil non autorisé */ }
+  let authorized = targetOrigin === origin;
+  if (!authorized && targetOrigin) authorized = profile?.allowedOrigins?.includes(targetOrigin) ?? false;
+  const h: Record<string, string> = { 'User-Agent': authorized ? profile?.userAgent ?? DEFAULT_USER_AGENT : DEFAULT_USER_AGENT };
+  if (authorized && profile?.referer) h.Referer = profile.referer;
+  if (authorized) Object.assign(h, profile?.headers);
   if (range) h.Range = range;
   return h;
 }

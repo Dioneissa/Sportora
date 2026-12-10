@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { evaluateChannel, type ChannelRow } from '../iptv/channel-access.js';
 import { IptvRelayService } from '../iptv/iptv-relay.service.js';
 import { SecretBox } from '../iptv/secret-box.js';
+import { playbackErrorBody } from './tv.controller.js';
 import { FakeDb } from './testing/fake-db.js';
 import { TvService, type Viewer } from './tv.service.js';
 
@@ -21,6 +22,13 @@ const USER: Viewer = { userId: 'u1', country: 'FR', tier: 'free' };
 const PREMIUM: Viewer = { userId: 'u2', country: 'FR', tier: 'yearly', hasSub: true, subMaxDevices: 2 };
 const DEV = 'dev-12345678-aaaa';
 const ctx = { origin: 'https://api.test', platform: 'android', deviceId: DEV };
+
+describe('contrat des diagnostics de lecture', () => {
+  it('n’accepte que des codes fermés et diagnostiques', () => {
+    expect(playbackErrorBody.safeParse({ code: 'http_456' }).success).toBe(true);
+    expect(playbackErrorBody.safeParse({ code: 'synthetic-playback-token' }).success).toBe(false);
+  });
+});
 
 describe('évaluation d’une chaîne (moteur de droits)', () => {
   const base = (o: Partial<ChannelRow> = {}): ChannelRow => ({ ...(chan('c', 'C') as unknown as ChannelRow), ...o });
@@ -214,8 +222,9 @@ describe('module Chaînes TV', () => {
     const h = await tv.history(USER);
     expect(h[0]).toMatchObject({ id: 'beta', plays: 2 });
 
-    await tv.logError(USER, { channelId: 'beta', code: 'client:network', message: 'GET https://x.y/live/user/pass/1.m3u8?token=abc failed' });
+    await tv.logError(USER, { channelId: 'beta', code: 'client:network', message: 'HTTP 456 https://api.test/v1/iptv/play/header.payload.signature/index.m3u8?access_token=access-secret&quality=hd; Xtream https://x.y/live/xtream-user-secret/xtream-password-secret/1.m3u8?password=query-password-secret failed' });
     const last = db.tables.playback_errors!.at(-1)!;
-    expect(String(last.message)).not.toContain('pass'); expect(String(last.message)).not.toContain('abc');
+    for (const leak of ['header.payload.signature', 'access-secret', 'xtream-user-secret', 'xtream-password-secret', 'query-password-secret']) expect(String(last.message)).not.toContain(leak);
+    expect(last.code).toBe('client:network'); expect(String(last.message)).toContain('HTTP 456'); expect(String(last.message)).toContain('quality=hd');
   });
 });

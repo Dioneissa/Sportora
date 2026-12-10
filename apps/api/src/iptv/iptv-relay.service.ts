@@ -36,6 +36,8 @@ export class IptvRelayService {
   private readonly allowPrivate: boolean;
   readonly allowDemo: boolean;
   private readonly recheck = new Map<string, { at: number; url: string | null }>();
+  /** Base amont finale d'un MPD, conservée côté serveur pour résoudre ses URI relatives sans exposer son URL. */
+  private readonly dashManifests = new Map<string, { url: string; expiresAt: number }>();
   private warned = false;
   private connResolver?: ConnectionResolver;
   /** Délai de revérification de l'accès d'un appareil (activation, durée, suspension) : court, car c'est lui qui coupe l'accès à l'expiration. */
@@ -52,6 +54,19 @@ export class IptvRelayService {
   }
 
   get enabled() { return this.cfg !== null; }
+  rememberDashManifest(sid: string, url: string) {
+    const ttl = this.cfg?.ttlSeconds ?? 7200;
+    const now = Date.now();
+    for (const [key, value] of this.dashManifests) if (value.expiresAt <= now) this.dashManifests.delete(key);
+    while (this.dashManifests.size >= 5000) this.dashManifests.delete(this.dashManifests.keys().next().value!);
+    this.dashManifests.set(sid, { url, expiresAt: now + ttl * 1000 });
+  }
+  dashManifestUrl(sid: string) {
+    const item = this.dashManifests.get(sid);
+    if (!item) return null;
+    if (item.expiresAt <= Date.now()) { this.dashManifests.delete(sid); return null; }
+    return item.url;
+  }
   warnOnce(msg: string) { if (!this.warned) { this.warned = true; this.log.warn(`Lecture IPTV impossible (migrations 0007/0008 appliquées ?) : ${redact(msg)}`); } }
 
   /** Une source ne peut être relayée que si sa mécanique existe : panel ⇒ ligne configurée ; url ⇒ relais actif. */
@@ -135,12 +150,12 @@ export class IptvRelayService {
   decryptUpstream(blob: string, sid: string) { return this.cfg!.box.decrypt(blob, sid); }
 
   /** Requête amont avec redirections suivies à la main (chaque saut est contrôlé). */
-  async fetchUpstream(url: string, range?: string, opts?: { profile?: SourceProfile | null; key?: string }): Promise<{ res: Response; finalUrl: string }> {
+  async fetchUpstream(url: string, range?: string, opts?: { profile?: SourceProfile | null; key?: string; sourceOrigin?: string }): Promise<{ res: Response; finalUrl: string }> {
     const profile = opts?.profile ?? null;
     // Limite de simultanéité (facultative) : s'applique jusqu'à la réception des en-têtes, donc à la rafale playlist + sous-playlist + segments.
     return this.limiter.run(opts?.key ?? '', profile?.maxConcurrent, async () => {
       let cur = url;
-      let origin = ''; try { origin = new URL(url).origin; } catch { /* rejeté juste après par le contrôle d'adresse */ }
+      let origin = opts?.sourceOrigin ?? ''; try { origin ||= new URL(url).origin; } catch { /* rejeté juste après par le contrôle d'adresse */ }
       for (let hop = 0; hop <= MAX_HOPS; hop++) {
         await assertPublicHttpUrl(cur, this.allowPrivate || this.isLineHost(cur));
         // Le délai ne vaut que jusqu'aux en-têtes : un film ou un direct continu ne doit pas être coupé au bout de 15 s.

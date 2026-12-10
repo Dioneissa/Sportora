@@ -243,7 +243,7 @@ export class TvService {
   }
 
   async logError(v: Viewer, e: { channelId?: string; sourceId?: string; matchId?: string; code: string; message?: string; platform?: string | null }) {
-    // Jamais d'URL ni d'identifiant dans le journal.
+    // Message expurgé avant stockage : une URL de lecture contient un jeton temporaire.
     const { error } = await this.db.admin.from('playback_errors').insert({
       user_id: v.userId, channel_id: e.channelId ?? null, source_id: e.sourceId ?? null, match_id: e.matchId ?? null,
       code: e.code.slice(0, 60), message: e.message ? redact(e.message).slice(0, 300) : null, platform: e.platform?.slice(0, 40) ?? null, country: v.country,

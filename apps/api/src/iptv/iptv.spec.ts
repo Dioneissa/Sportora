@@ -25,6 +25,9 @@ describe('secrets : jamais visibles', () => {
   it('redact retire identifiants, mots de passe et jetons des URL et messages', () => {
     const t = redact('GET http://user:pw123@panel.tld/live/bob/s3cret/12.m3u8?token=abc&x=1 Bearer eyJhbGciOi.xx');
     for (const leak of ['user:pw123', 'bob', 's3cret', 'abc', 'eyJhbGciOi']) expect(t).not.toContain(leak);
+    const report = redact('HTTP 456 GET https://api.test/v1/iptv/play/header.payload.signature/index.m3u8?access_token=access-secret&X-Amz-Signature=aws-secret&quality=hd; Xtream https://provider.test/live/xuser/xpass/42.m3u8?password=query-secret');
+    for (const leak of ['header.payload.signature', 'access-secret', 'aws-secret', 'xuser', 'xpass', 'query-secret']) expect(report).not.toContain(leak);
+    expect(report).toContain('HTTP 456'); expect(report).toContain('quality=hd');
     expect(redact('échec pour mon-id-9999', ['mon-id-9999'])).not.toContain('9999');
   });
   it('SecretBox : aller-retour, contexte lié, clé et altération refusées', () => {

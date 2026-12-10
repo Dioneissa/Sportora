@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseM3u } from './m3u.js';
+import { classifyStreamProtocol, classifyUrl, extensionOf, parseM3u } from './m3u.js';
 
 const id = (u: string) => `id:${u.slice(-12)}`;
 
@@ -57,5 +57,60 @@ describe('M3U — grosse playlist', () => {
     expect(r.entries[N - 1]).toMatchObject({ name: `Chaîne ${N - 1}`, tvgId: `c${N - 1}`, group: `Groupe ${(N - 1) % 50}` });
     expect(new Set(r.entries.map((e) => e.group)).size).toBe(50);
     expect(ms).toBeLessThan(8_000); // marge très large : la mesure réelle est de l'ordre d'une seconde
+  });
+});
+
+describe('M3U — classification prudente et protocoles', () => {
+  it('reconnaît HLS, DASH et les formats progressifs depuis le chemin, sans perdre la query', () => {
+    expect(classifyStreamProtocol('https://provider.test/live/7.m3u8?token=opaque')).toBe('hls');
+    expect(classifyStreamProtocol('https://provider.test/manifest.mpd?username=u&token=x')).toBe('dash');
+    expect(classifyStreamProtocol('https://provider.test/movie/7.mkv?token=x')).toBe('progressive');
+    expect(extensionOf('https://provider.test/manifest.mpd?token=x')).toBe('mpd');
+    const r = parseM3u('#EXTM3U\n#EXTINF:-1 tvg-id="news" group-title="Live TV",DASH direct\nhttps://provider.test/manifest.mpd?token=opaque\n', id);
+    expect(r.entries[0]).toMatchObject({ type: 'live', ext: 'mpd', url: 'https://provider.test/manifest.mpd?token=opaque' });
+  });
+
+  it('utilise les chemins explicites, l’EPG et les groupes fiables', () => {
+    expect(classifyUrl('https://p.test/live/42.mpd')).toBe('live');
+    expect(classifyUrl('https://p.test/movie/42.m3u8')).toBe('movie');
+    expect(classifyUrl('https://p.test/series/42.mp4')).toBe('series');
+    expect(classifyUrl('https://p.test/channel', { tvgId: 'tf1.fr' })).toBe('live');
+    expect(classifyUrl('https://p.test/stream', { chno: 12 })).toBe('live');
+    expect(classifyUrl('https://p.test/stream', { group: 'Live TV' })).toBe('live');
+    expect(classifyUrl('https://p.test/stream', { group: 'Cinéma' })).toBe('movie');
+    expect(classifyUrl('https://p.test/stream', { group: 'Séries' })).toBe('series');
+    expect(classifyUrl('https://p.test/stream', { group: 'Films' })).toBe('movie');
+  });
+
+  it('retourne unknown lorsque le chemin et les métadonnées se contredisent', () => {
+    expect(classifyUrl('https://p.test/live/1.m3u8', { group: 'Movies' })).toBe('unknown');
+    expect(classifyUrl('https://p.test/movie/1.mkv', { group: 'Live' })).toBe('unknown');
+    expect(classifyUrl('https://p.test/series/1.mp4', { group: 'Channels' })).toBe('unknown');
+    expect(classifyUrl('https://p.test/movie/1.mkv', { tvgId: 'movie.epg' })).toBe('unknown');
+    expect(classifyUrl('https://p.test/series/1.mkv', { chno: 12 })).toBe('unknown');
+    expect(classifyUrl('https://p.test/live/1.mpd', { group: 'Live TV', tvgId: 'news.fr', chno: 7 })).toBe('live');
+    expect(classifyUrl('https://p.test/stream', { group: 'Movies' })).toBe('movie');
+    expect(classifyUrl('https://p.test/no-extension')).toBe('unknown');
+  });
+
+  it('laisse inconnus les formats ou métadonnées ambigus, et contradictoires', () => {
+    expect(classifyUrl('https://p.test/stream')).toBe('unknown');
+    expect(classifyUrl('https://p.test/live.mpd?token=x')).toBe('unknown');
+    expect(classifyUrl('https://p.test/no-category.mkv')).toBe('unknown');
+    expect(classifyUrl('https://p.test/no-category.ts')).toBe('unknown');
+    const durationOnly = parseM3u('#EXTM3U\n#EXTINF:1800,Durée connue\nhttps://p.test/no-category\n', id).entries[0]!;
+    expect(durationOnly).toMatchObject({ type: 'unknown', durationSecs: 1800 }); // la durée ne dit pas si c’est un film ou un épisode
+    expect(classifyUrl('https://p.test/item.mp4', { group: 'Séries' })).toBe('series');
+    expect(classifyUrl('https://p.test/item.mpd', { group: 'Films', tvgId: 'epg.id' })).toBe('unknown');
+    const r = parseM3u('#EXTM3U\n#EXTINF:-1 group-title="Sport",Indéterminée\nhttps://p.test/item?token=secret\n', id);
+    expect(r.entries[0]).toMatchObject({ type: 'unknown', url: 'https://p.test/item?token=secret' });
+  });
+
+  it('applique #EXTGRP placé après EXTINF et conserve l’ordre des contenus', () => {
+    const r = parseM3u('#EXTM3U\n#EXTINF:-1,Premier\n#EXTGRP:Chaînes TV\nhttps://p.test/a\n#EXTINF:-1,Deuxième\nhttps://p.test/b?auth=keep\n', id);
+    expect(r.entries.map((e) => [e.name, e.group, e.type, e.url])).toEqual([
+      ['Premier', 'Chaînes TV', 'live', 'https://p.test/a'],
+      ['Deuxième', 'Sans catégorie', 'unknown', 'https://p.test/b?auth=keep'],
+    ]);
   });
 });
