@@ -66,6 +66,52 @@ export function looksLikePlaylist(contentType: string | null, url: string, head:
   return /mpegurl/i.test(contentType ?? '') || /\.m3u8?(\?|$)/i.test(url);
 }
 
+/** Types MIME génériques : ils ne disent pas ce que contient la réponse, un début de flux peut être examiné. */
+export function isGenericContentType(contentType: string | null | undefined): boolean {
+  const t = (contentType ?? '').split(';')[0]!.trim().toLowerCase();
+  return t === '' || t === 'application/octet-stream' || t === 'binary/octet-stream' || t === 'application/x-octet-stream' || t === 'application/unknown';
+}
+
+/** Un début de flux annonce-t-il une playlist HLS ? (BOM UTF-8 et espaces initiaux tolérés.) */
+export function startsLikePlaylist(head: Buffer): boolean {
+  let i = 0;
+  if (head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf) i = 3;
+  while (i < head.length && (head[i] === 0x20 || head[i] === 0x09 || head[i] === 0x0a || head[i] === 0x0d)) i++;
+  return head.subarray(i, i + 7).toString('latin1') === '#EXTM3U';
+}
+
+export type BoundedRead = { ok: true; buf: Buffer } | { ok: false; reason: 'too_large' | 'cancelled' };
+
+/**
+ * Lit un flux en comptant les octets REELLEMENT reçus (Content-Length absent, faux ou flux chunked inclus) et s'arrête dès que `limit` est dépassé :
+ * le reste n'est jamais téléchargé (le flux amont est annulé). `initial` = octets déjà prélevés, comptés dans la limite.
+ * `cancelled()` est interrogé avant chaque lecture (client parti) : le flux est alors annulé immédiatement.
+ * Le reader est toujours libéré. Une erreur réseau amont est propagée à l'appelant après annulation du flux.
+ */
+export async function readBounded(reader: ReadableStreamDefaultReader<Uint8Array>, limit: number, initial: Buffer[] = [], cancelled: () => boolean = () => false): Promise<BoundedRead> {
+  const chunks = [...initial];
+  let size = chunks.reduce((n, c) => n + c.length, 0);
+  const stop = async () => { try { await reader.cancel(); } catch { /* flux déjà terminé ou en erreur */ } };
+  try {
+    if (size > limit) { await stop(); return { ok: false, reason: 'too_large' }; }
+    while (true) {
+      if (cancelled()) { await stop(); return { ok: false, reason: 'cancelled' }; }
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) { await stop(); return { ok: false, reason: 'too_large' }; }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+    if (cancelled()) return { ok: false, reason: 'cancelled' };
+    return { ok: true, buf: Buffer.concat(chunks, size) };
+  } catch (e) {
+    await stop();
+    throw e;
+  } finally {
+    try { reader.releaseLock(); } catch { /* lecture encore en attente après annulation : le verrou se libère avec le flux */ }
+  }
+}
+
 /** Réécrit toutes les URI (lignes de média et attributs URI="…") : le lecteur ne voit jamais une adresse du panel. */
 export function rewritePlaylist(text: string, base: string, wrap: (absoluteUrl: string, kind: 'uri' | 'media') => string): string {
   const abs = (u: string) => new URL(u, base).href;

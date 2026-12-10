@@ -6,7 +6,7 @@ import { DIAG_LABELS, diagnoseError, diagnoseStatus } from './diagnose.js';
 import { redact } from './redact.js';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
-import { canGoDirect, looksLikePlaylist, rewritePlaylist } from './relay.js';
+import { canGoDirect, isGenericContentType, looksLikePlaylist, readBounded, rewritePlaylist, startsLikePlaylist } from './relay.js';
 import type { SourceProfile } from './source-profile.js';
 import type { PlaybackClaims } from './playback-token.js';
 
@@ -248,30 +248,35 @@ export class IptvController {
       await up.res.body?.cancel();
       res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_refused:${up.res.status}`); return;
     }
+    const declared = Number(up.res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > MAX_PLAYLIST_BYTES) {
+      await up.res.body?.cancel().catch(() => undefined);
+      res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:manifest_too_large'); return;
+    }
     let bytes: Uint8Array;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    try {
-      const chunks: Uint8Array[] = []; let size = 0;
-      if (up.res.body) {
-        const currentReader = up.res.body.getReader(); reader = currentReader;
-        try {
-          while (true) {
-            const { done, value } = await currentReader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > MAX_PLAYLIST_BYTES) { await currentReader.cancel(); res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:manifest_too_large'); return; }
-            chunks.push(value);
+    {
+      let gone = false;
+      const reader = up.res.body?.getReader();
+      const onClose = () => { if (res.writableEnded) return; gone = true; void reader?.cancel().catch(() => undefined); };
+      res.on('close', onClose);
+      try {
+        if (!reader) { res.off?.('close', onClose); bytes = new Uint8Array(0); }
+        else {
+          const read = await readBounded(reader, MAX_PLAYLIST_BYTES, [], () => gone);
+          res.off?.('close', onClose);
+          if (!read.ok) {
+            if (read.reason === 'cancelled') { this.trace('lecture du manifeste DASH interrompue : client parti', up.finalUrl, 'client_closed'); return; }
+            res.status(502).setHeader('Content-Type', 'text/plain').send('relay_error:manifest_too_large'); return;
           }
-        } finally { currentReader.releaseLock(); reader = undefined; }
+          bytes = new Uint8Array(read.buf.buffer, read.buf.byteOffset, read.buf.byteLength);
+        }
+      } catch (e) {
+        res.off?.('close', onClose);
+        if (gone) return;
+        const d = diagnoseError(e);
+        this.trace(`lecture du manifeste DASH interrompue [${d}] ${DIAG_LABELS[d]}`, up.finalUrl, d);
+        res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;
       }
-      bytes = new Uint8Array(size); let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    } catch (e) {
-      try { await reader?.cancel(); } catch { /* flux déjà terminé */ }
-      try { reader?.releaseLock(); } catch { /* lecteur déjà libéré */ }
-      const d = diagnoseError(e);
-      this.trace(`lecture du manifeste DASH interrompue [${d}] ${DIAG_LABELS[d]}`, up.finalUrl, d);
-      res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`); return;
     }
     let text: string;
     try { text = decodeDashXml(bytes); }
@@ -414,18 +419,68 @@ export class IptvController {
 
     const ctype = up.res.headers.get('content-type');
     const asText = /mpegurl|text\//i.test(ctype ?? '') || /\.m3u8?(\?|$)/i.test(up.finalUrl);
-    if (asText) {
-      const buf = Buffer.from(await up.res.arrayBuffer());
-      if (buf.length > MAX_PLAYLIST_BYTES) { res.status(502).end(); return; }
-      const text = buf.toString('utf8');
-      if (looksLikePlaylist(ctype, up.finalUrl, text.slice(0, 16))) {
-        // URL relatives au point d'entrée : …/play/<jeton>/index.m3u8 et …/seg/<jeton>/<blob> partagent le même préfixe /iptv/.
-        const body = rewritePlaylist(text, up.finalUrl, (abs, kind) =>
-          ctx?.direct && kind === 'media' && canGoDirect(abs, ctx.secrets, this.relay.allowCleartextDirect) ? abs : `../../seg/${token}/${this.relay.encryptUpstream(abs, sid)}`);
-        res.status(200).setHeader('Content-Type', PLAYLIST_TYPE).send(body);
-        return;
+    // Type MIME générique sans extension : le début du flux décide (jamais pour un segment typé, ni une lecture partielle).
+    const sniff = !asText && isGenericContentType(ctype) && !range && up.res.status === 200 && !!up.res.body;
+    if (asText || sniff) {
+      const declared = Number(up.res.headers.get('content-length'));
+      if (asText && Number.isFinite(declared) && declared > MAX_PLAYLIST_BYTES) { await up.res.body?.cancel(); res.status(502).end(); return; }
+      const reader = up.res.body?.getReader();
+      if (!reader) { if (asText) { res.status(200).setHeader('Content-Type', ctype ?? 'application/octet-stream').send(Buffer.alloc(0)); } else res.end(); return; }
+      // Client parti : on annule la lecture amont tout de suite (rien n'est téléchargé pour personne).
+      let gone = false;
+      const onClose = () => { if (res.writableEnded) return; gone = true; void reader.cancel().catch(() => undefined); };
+      res.on('close', onClose);
+      const head: Buffer[] = [];
+      try {
+        if (sniff) {
+          // Prélecture limitée : on garde les octets lus pour ne pas abîmer un contenu qui n'est finalement pas une playlist.
+          let n = 0, ended = false;
+          while (n < 16 && !ended && !gone) { const r = await reader.read(); if (r.done) ended = true; else { head.push(Buffer.from(r.value.buffer, r.value.byteOffset, r.value.byteLength)); n += r.value.byteLength; } }
+          if (gone) { res.off?.('close', onClose); return; }
+          if (!startsLikePlaylist(Buffer.concat(head))) {
+            res.off?.('close', onClose);
+            const first = Buffer.concat(head);
+            res.status(up.res.status);
+            res.setHeader('Content-Type', ctype ?? 'application/octet-stream');
+            for (const h of ['content-length', 'accept-ranges']) { const x = up.res.headers.get(h); if (x) res.setHeader(h, x); }
+            async function* replay() {
+              try {
+                if (first.length) yield first;
+                while (!ended) { const r = await reader!.read(); if (r.done) break; yield Buffer.from(r.value.buffer, r.value.byteOffset, r.value.byteLength); }
+              } finally { await reader!.cancel().catch(() => undefined); }
+            }
+            const stream = Readable.from(replay(), { objectMode: false });
+            stream.on('error', () => res.destroy());
+            res.on('close', () => stream.destroy());
+            stream.pipe(res);
+            return;
+          }
+        }
+        const read = await readBounded(reader, MAX_PLAYLIST_BYTES, head, () => gone);
+        res.off?.('close', onClose);
+        if (!read.ok) {
+          if (read.reason === 'cancelled') { this.trace('lecture de la playlist interrompue : client parti', up.finalUrl, 'client_closed'); return; }
+          this.trace('playlist amont trop volumineuse', up.finalUrl, 'too_large');
+          res.status(502).end(); return;
+        }
+        const buf = read.buf;
+        const text = buf.toString('utf8');
+        if (looksLikePlaylist(ctype, up.finalUrl, text.slice(0, 16))) {
+          // URL relatives au point d'entrée : …/play/<jeton>/index.m3u8 et …/seg/<jeton>/<blob> partagent le même préfixe /iptv/.
+          const body = rewritePlaylist(text, up.finalUrl, (abs, kind) =>
+            ctx?.direct && kind === 'media' && canGoDirect(abs, ctx.secrets, this.relay.allowCleartextDirect) ? abs : `../../seg/${token}/${this.relay.encryptUpstream(abs, sid)}`);
+          res.status(200).setHeader('Content-Type', PLAYLIST_TYPE).send(body);
+          return;
+        }
+        res.status(200).setHeader('Content-Type', ctype ?? 'application/octet-stream').send(buf);
+      } catch (e) {
+        res.off?.('close', onClose);
+        if (gone) return;
+        const d = diagnoseError(e);
+        this.trace(`lecture de la playlist interrompue [${d}] ${DIAG_LABELS[d]}`, up.finalUrl, d);
+        if (!res.headersSent) res.status(502).setHeader('Content-Type', 'text/plain').send(`provider_error:${d}`);
+        else res.destroy();
       }
-      res.status(200).setHeader('Content-Type', ctype ?? 'application/octet-stream').send(buf);
       return;
     }
     res.status(up.res.status);
