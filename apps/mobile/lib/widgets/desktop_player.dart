@@ -284,8 +284,11 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer>
         'erreur de lecture',
         _sources[failedIndex].id,
       );
+      // Cause rapportée par le relais (refus fournisseur, limite de débit…) : décide s'il faut retenter la même source.
+      final cause = await _probe();
+      if (_disposed || !mounted || gen != _gen) return;
       final nextGen = ++_gen;
-      final action = _plan.onFailure(duringPlayback: true);
+      final action = _plan.onFailure(duringPlayback: true, diagnosis: cause);
       if (mounted && nextGen == _gen) {
         setState(() {
           _loading = true;
@@ -296,7 +299,7 @@ class _DesktopLivePlayerState extends State<DesktopLivePlayer>
       if (!mounted || nextGen != _gen) return;
       switch (action) {
         case FailoverAction.retrySame:
-          await Future<void>.delayed(_plan.backoff);
+          await Future<void>.delayed(_plan.backoffFor(cause));
           if (!mounted || nextGen != _gen) return;
           try {
             final fresh = await widget.load();

@@ -22,6 +22,13 @@ class Diagnosis {
   /// Code HTTP quand la cause en est un, sinon null.
   int? get httpStatus => RegExp(r'^http_(\d{3})$').firstMatch(code) != null ? int.parse(code.substring(5)) : null;
 
+  /// Refus ou impossibilité qu'une nouvelle tentative sur la même source ne corrigera pas (abonnement, droits, adresse, configuration).
+  /// Un 456 confirmé par le relais est un refus propre au fournisseur : on ne le retente pas en boucle ; l'utilisateur peut réessayer à la main.
+  bool get isDefinitive => const {'http_401', 'http_403', 'http_404', 'http_416', 'http_456', 'dns', 'tls', 'trop_de_redirections', 'url_invalide', 'adresse_refusee'}.contains(code);
+
+  /// Limite de requêtes ou de connexions simultanées : on réessaie, mais avec une temporisation plus longue.
+  bool get isRateLimited => code == 'http_429';
+
   /// Message clair pour le client ; la cause technique reste dans le journal administrateur.
   String get message {
     switch (code) {

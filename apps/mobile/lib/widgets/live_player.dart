@@ -259,14 +259,16 @@ class _LivePlayerState extends State<LivePlayer> {
     try {
       final failed = _index < _sources.length ? _sources[_index] : null;
       _report(code, message, failed?.id);
-      switch (_plan.onFailure(duringPlayback: duringPlayback)) {
+      final cause = duringPlayback ? await _probe() : null;   // cause rapportée par le relais : un refus définitif n'est pas retenté
+      if (!mounted || gen != _gen) return;
+      switch (_plan.onFailure(duringPlayback: duringPlayback, diagnosis: cause)) {
         case FailoverAction.retrySame:
           setState(() {
             _loading = true;
             _status = 'Reconnexion…';
           });
           await _release();
-          await Future<void>.delayed(_plan.backoff);
+          await Future<void>.delayed(_plan.backoffFor(cause));
           if (!mounted || gen != _gen) return;
           var at = _index;
           try {

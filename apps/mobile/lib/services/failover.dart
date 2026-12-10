@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'diagnosis.dart';
 
 enum FailoverAction { retrySame, nextSource, giveUp }
 
@@ -16,14 +17,18 @@ class Failover {
   void select(int i) { if (i != index) _retries = 0; index = i; }
   void onSuccess() => _retries = 0;
 
-  FailoverAction onFailure({required bool duringPlayback}) {
-    if (duringPlayback && _retries < maxRetries) { _retries++; return FailoverAction.retrySame; }
+  /// [diagnosis] : cause rapportée par le relais. Un refus définitif du fournisseur n'est jamais retenté sur la même source.
+  FailoverAction onFailure({required bool duringPlayback, Diagnosis? diagnosis}) {
+    if (duringPlayback && !(diagnosis?.isDefinitive ?? false) && _retries < maxRetries) { _retries++; return FailoverAction.retrySame; }
     if (index + 1 < count) { index++; _retries = 0; return FailoverAction.nextSource; }
     return FailoverAction.giveUp;
   }
 
   /// Attente avant la n-ième reconnexion (1 s, 3 s, 6 s…).
   Duration get backoff => Duration(seconds: const [1, 3, 6][(_retries - 1).clamp(0, 2)]);
+
+  /// Même attente, mais plus longue quand le fournisseur limite le débit (HTTP 429).
+  Duration backoffFor(Diagnosis? diagnosis) => diagnosis?.isRateLimited ?? false ? Duration(seconds: 10 * _retries.clamp(1, 3)) : backoff;
 }
 
 /// Formats que la plateforme sait réellement lire. Le DRM n'est pas pris en charge : jamais contourné, la source est écartée.
