@@ -6,7 +6,7 @@ import { DIAG_LABELS, diagnoseError, diagnoseStatus } from './diagnose.js';
 import { redact } from './redact.js';
 import { Public } from '../auth/roles.js';
 import { IptvRelayService } from './iptv-relay.service.js';
-import { canGoDirect, isGenericContentType, looksLikePlaylist, readBounded, rewritePlaylist, startsLikePlaylist } from './relay.js';
+import { canGoDirect, isGenericContentType, looksLikePlaylist, mediaContentType, readBounded, rewritePlaylist, startsLikePlaylist } from './relay.js';
 import type { SourceProfile } from './source-profile.js';
 import type { PlaybackClaims } from './playback-token.js';
 
@@ -441,7 +441,8 @@ export class IptvController {
             res.off?.('close', onClose);
             const first = Buffer.concat(head);
             res.status(up.res.status);
-            res.setHeader('Content-Type', ctype ?? 'application/octet-stream');
+            res.setHeader('Content-Type', mediaContentType(ctype, up.finalUrl, first, 'application/octet-stream')!);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
             for (const h of ['content-length', 'accept-ranges']) { const x = up.res.headers.get(h); if (x) res.setHeader(h, x); }
             async function* replay() {
               try {
@@ -484,7 +485,8 @@ export class IptvController {
       return;
     }
     res.status(up.res.status);
-    res.setHeader('Content-Type', ctype ?? 'video/mp2t');
+    res.setHeader('Content-Type', mediaContentType(ctype, up.finalUrl, undefined, 'video/mp2t')!);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     for (const h of ['content-length', 'content-range', 'accept-ranges']) { const x = up.res.headers.get(h); if (x) res.setHeader(h, x); }
     if (!up.res.body) { res.end(); return; }
     const stream = Readable.fromWeb(up.res.body as never);

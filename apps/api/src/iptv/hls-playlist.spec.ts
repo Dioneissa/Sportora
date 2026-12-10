@@ -6,7 +6,7 @@ import { FakeDb } from '../tv/testing/fake-db.js';
 import { SecretBox } from './secret-box.js';
 import { IptvController } from './iptv.controller.js';
 import { IptvRelayService } from './iptv-relay.service.js';
-import { isGenericContentType, readBounded, startsLikePlaylist } from './relay.js';
+import { isGenericContentType, mediaContentType, readBounded, startsLikePlaylist } from './relay.js';
 
 const LIMIT = 2_000_000;
 const KEY = SecretBox.generateKey();
@@ -299,5 +299,74 @@ describe('D2 — manifeste DASH : lecture bornée et annulation', () => {
     const { ctl, token } = setup('/d/endless.mpd'); const res = fakeRes(); const p = ctl.playDash(token, asRes(res));
     await wait(() => endlessBytes > 20_000); res.closeFromClient(); await p;
     expect(res.sends).toBe(0); expect(res.body).toBeUndefined(); await wait(() => endlessClosed); expect(res.listeners('close')).toBe(0);
+  });
+});
+
+describe('D3 — type MIME des médias relayés', () => {
+  it('type précis du fournisseur conservé, même si l’extension dit autre chose', () => {
+    expect(mediaContentType('video/mp4', 'https://h/a.ts')).toBe('video/mp4');
+    expect(mediaContentType('Video/MP2T; charset=x', 'https://h/a.m4s')).toBe('Video/MP2T; charset=x');
+  });
+  it('type absent ou générique : déduit de l’extension du chemin, jamais de la query', () => {
+    for (const [url, t] of [['https://h/a/s1.m4s', 'video/mp4'], ['https://h/init.mp4?x=1', 'video/mp4'], ['https://h/a.cmfa', 'audio/mp4'], ['https://h/a.AAC', 'audio/aac'], ['https://h/s.vtt', 'text/vtt'], ['https://h/s.ts', 'video/mp2t']] as const) {
+      expect(mediaContentType(null, url)).toBe(t); expect(mediaContentType('application/octet-stream', url)).toBe(t);
+    }
+    expect(mediaContentType(null, 'https://h/seg?file=a.m4s', undefined, 'video/mp2t')).toBe('video/mp2t');
+  });
+  it('sans extension : octet de synchro MPEG-TS, sinon type du fournisseur, sinon valeur par défaut', () => {
+    expect(mediaContentType('application/octet-stream', 'https://h/seg/12', Buffer.from([0x47, 0x40]))).toBe('video/mp2t');
+    expect(mediaContentType('application/octet-stream', 'https://h/seg/12', Buffer.from([0x00, 0x00]))).toBe('application/octet-stream');
+    expect(mediaContentType(null, 'https://h/seg/12', undefined, 'video/mp2t')).toBe('video/mp2t');
+    expect(mediaContentType(null, 'not a url')).toBeNull();
+  });
+});
+
+describe('D3 — relais : segments sans type précis', () => {
+  let srv: Server; let port = 0;
+  const frag = Buffer.from('....moof....mdat', 'latin1');
+  beforeAll(async () => {
+    srv = createServer((req, res) => {
+      const u = (req.url ?? '').split('?')[0]!;
+      if (u === '/hls/p.m3u8') { res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' }).end('#EXTM3U\n#EXTINF:4,\nseg/a.m4s\n#EXTINF:4,\nseg/b.m4s\n#EXTINF:4,\nseg/c.ts\n'); return; }
+      if (u === '/hls/seg/a.m4s') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(frag.length), 'accept-ranges': 'bytes' }).end(frag); return; }
+      if (u === '/hls/seg/b.m4s') { res.writeHead(206, { 'content-range': `bytes 0-${frag.length - 1}/${frag.length}`, 'content-length': String(frag.length) }).end(frag); return; }
+      if (u === '/hls/seg/c.ts') { res.writeHead(200, { 'content-type': 'video/mp4' }).end(frag); return; }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r)); port = (srv.address() as AddressInfo).port;
+  });
+  afterAll(async () => { srv.closeAllConnections?.(); await new Promise<void>((r) => srv.close(() => r())); });
+
+  async function segments() {
+    process.env.IPTV_ENABLED = 'on'; process.env.IPTV_SECRET_KEY = KEY; process.env.IPTV_ALLOW_PRIVATE_UPSTREAM = 'on';
+    for (const k of ['IPTV_LINE_DNS', 'IPTV_LINE_PORT', 'IPTV_LINE_USERNAME', 'IPTV_LINE_PASSWORD']) delete process.env[k];
+    const right = { source_id: null, allowed_countries: [], blocked_countries: [], valid_from: null, valid_until: null, license_reference: 'REF-D3' };
+    const sources = [{ id: 's1', kind: 'url', protocol: 'hls', priority: 100, is_active: true, requires_plan: null, drm_scheme: null, url: `http://127.0.0.1:${port}/hls/p.m3u8` }];
+    const db = new FakeDb().seed('iptv_channels', [{ id: 'ch-1', name: 'C', external_id: '1', is_active: true, is_demo: false, requires_plan: 'free', sources, rights: [right] }]);
+    const svc = new IptvRelayService(db as never); const ctl = new IptvController(svc);
+    const token = /\/play\/([^/]+)\/index\.m3u8$/.exec(svc.playbackUrl('https://api.test', 'user-1', 'ch-1', 's1', 'FR', 'hls'))![1]!;
+    const pl = { code: 200, body: '' as unknown, setHeader() { return pl; }, status() { return pl; }, send(b: unknown) { pl.body = b; return pl; }, on() { return pl; }, off() { return pl; }, writableEnded: false };
+    await ctl.play(token, pl as never);
+    const blobs = [...String(pl.body).matchAll(/seg\/[^/]+\/(\S+)/g)].map((m) => m[1]!);
+    const get = async (blob: string, range?: string) => {
+      const out = { code: 200, headers: {} as Record<string, string>, chunks: [] as Buffer[], done: undefined as unknown as Promise<void> } as any;
+      let fin: () => void = () => undefined; out.done = new Promise<void>((r) => { fin = r; });
+      Object.assign(out, { status(c: number) { out.code = c; return out; }, setHeader(k: string, v: string) { out.headers[k.toLowerCase()] = v; return out; }, write(b: Buffer) { out.chunks.push(Buffer.from(b)); return true; }, end(b?: Buffer) { if (b) out.chunks.push(Buffer.from(b)); fin(); return out; }, send() { fin(); return out; }, on() { return out; }, once() { return out; }, off() { return out; }, emit() { return true; }, removeListener() { return out; } });
+      await ctl.seg(token, blob, range, out as never); await out.done; return out;
+    };
+    return { blobs, get };
+  }
+  it('segment .m4s servi en octet-stream : annoncé video/mp4, octets, Accept-Ranges et nosniff préservés', async () => {
+    const { blobs, get } = await segments(); const r = await get(blobs[0]!);
+    expect(r.headers['content-type']).toBe('video/mp4'); expect(r.headers['accept-ranges']).toBe('bytes'); expect(r.headers['x-content-type-options']).toBe('nosniff');
+    expect(Buffer.concat(r.chunks).equals(frag)).toBe(true);
+  });
+  it('lecture partielle sans type : 206 + Content-Range préservés, type déduit', async () => {
+    const { blobs, get } = await segments(); const r = await get(blobs[1]!, 'bytes=0-9');
+    expect(r.code).toBe(206); expect(r.headers['content-range']).toBe(`bytes 0-${frag.length - 1}/${frag.length}`); expect(r.headers['content-type']).toBe('video/mp4');
+  });
+  it('type précis du fournisseur jamais écrasé par l’extension', async () => {
+    const { blobs, get } = await segments(); const r = await get(blobs[2]!);
+    expect(r.headers['content-type']).toBe('video/mp4');
   });
 });

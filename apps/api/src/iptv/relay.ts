@@ -72,6 +72,26 @@ export function isGenericContentType(contentType: string | null | undefined): bo
   return t === '' || t === 'application/octet-stream' || t === 'binary/octet-stream' || t === 'application/x-octet-stream' || t === 'application/unknown';
 }
 
+const MEDIA_BY_EXT: Record<string, string> = {
+  ts: 'video/mp2t', m2ts: 'video/mp2t', mts: 'video/mp2t', m4s: 'video/mp4', mp4: 'video/mp4', m4v: 'video/mp4', cmfv: 'video/mp4',
+  m4a: 'audio/mp4', cmfa: 'audio/mp4', aac: 'audio/aac', mp3: 'audio/mpeg', ac3: 'audio/ac3', ec3: 'audio/eac3',
+  vtt: 'text/vtt', webvtt: 'text/vtt', mpd: 'application/dash+xml', webm: 'video/webm',
+};
+
+/**
+ * Type MIME à annoncer pour un média relayé. Un type précis du fournisseur est conservé ; absent ou générique,
+ * il est déduit de l'extension du chemin (jamais de la query), puis de l'octet de synchro MPEG-TS, sinon `fallback`.
+ */
+export function mediaContentType(contentType: string | null | undefined, url: string, head?: Buffer, fallback: string | null = null): string | null {
+  if (!isGenericContentType(contentType)) return contentType ?? null;
+  let ext = '';
+  try { ext = /\.([a-z0-9]+)$/i.exec(new URL(url).pathname)?.[1]?.toLowerCase() ?? ''; } catch { /* URL illisible : pas d'extension */ }
+  const byExt = MEDIA_BY_EXT[ext];
+  if (byExt) return byExt;
+  if (head && head.length >= 1 && head[0] === 0x47) return 'video/mp2t';
+  return contentType?.trim() ? contentType : fallback;
+}
+
 /** Un début de flux annonce-t-il une playlist HLS ? (BOM UTF-8 et espaces initiaux tolérés.) */
 export function startsLikePlaylist(head: Buffer): boolean {
   let i = 0;
